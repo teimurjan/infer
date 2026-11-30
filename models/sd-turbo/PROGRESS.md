@@ -5639,3 +5639,48 @@ Against the run of 2026-11-24 after a rest (iOS 26.7.1, the kernel before 3230a0
 - Every image: 1151 image bytes differ, by at most 1, against 1122. The new kernel rounds in another order.
 
 Not known: whether the slower hot images come from the kernel or from iOS 27.2.1. Both changed between the two runs. A run of commit 63ce127 (the kernel before the change) on the same phone, after a rest, can separate them.
+
+## 2026-11-30: "Make 20" with the packed linear kernel before scale groups
+
+The user let the phone rest, to answer the open question of the last entry: are the slower hot images from the new kernel or from iOS 27.2.1?
+
+`bun run phone` builds the site but not the WASM engine. The run of the last entry used `engine/pkg/engine_bg.wasm` of 2026-11-26 15:25, built by `bun run build` after the kernel change and 7 minutes before commit 3230a0b. For this run, `packages/engine-core/src/layers/packed/linear.wgsl` was put back to commit 63ce127 on the Mac only, and `bun run build:wasm` in `models/sd-turbo` made a new engine. `strings` of the new .wasm shows `fn column_scale` and no `fn group_scale`, so it holds the old kernel. The Rust side still writes one more uniform field (`group_vectors`). The old kernel does not read it, and a larger uniform buffer is allowed.
+
+Command: `bun run phone sd-turbo:make-20 --timeout 25`. Device: iPhone, iOS 27.2.1, after a rest. Events: `runs/20261130120826-sd-turbo-dev-test-make-20-jlvp.jsonl`.
+
+```
+make-20: image 1 of 20: 127.47 s; longest submit 75.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 2 of 20: 4.06 s; longest submit 73.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 3 of 20: 4.14 s; longest submit 81.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 4 of 20: 4.21 s; longest submit 85.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 5 of 20: 4.39 s; longest submit 87.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 6 of 20: 4.35 s; longest submit 89.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 7 of 20: 4.42 s; longest submit 91.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 8 of 20: 5.46 s; longest submit 130.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 9 of 20: 5.60 s; longest submit 145.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 10 of 20: 5.92 s; longest submit 154.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 11 of 20: 5.77 s; longest submit 149.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 12 of 20: 6.18 s; longest submit 199.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 13 of 20: 5.82 s; longest submit 151.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 14 of 20: 5.62 s; longest submit 141.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 15 of 20: 5.48 s; longest submit 137.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 16 of 20: 5.48 s; longest submit 135.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 17 of 20: 5.90 s; longest submit 151.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 18 of 20: 5.46 s; longest submit 131.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 19 of 20: 5.54 s; longest submit 137.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+make-20: image 20 of 20: 5.52 s; longest submit 137.0 ms; live 0 bytes; WASM memory 24969216 bytes; 1153 image bytes differ, by at most 1
+PASSED: 20 images in 227.02 s
+```
+
+Against the new kernel on the same phone and iOS (last entry, 250.42 s):
+
+- The phone got slow later: image 8 took 5.46 s, against image 5 at 6.90 s.
+- Images 11 to 20: 5.46 to 6.18 s, against 6.95 to 7.38 s.
+- Longest submit 199 ms, in image 12, against 206 ms. The other hot images stayed at 131 to 154 ms, against 183 to 204 ms.
+- Every image: 1153 image bytes differ, by at most 1, against 1151 with the new kernel and 1122 on iOS 26.7.1. So iOS 27.2.1, not the kernel, changed which bytes differ.
+
+The new kernel was run on a phone with an unknown start temperature, and this one after a rest, so a part of the difference can be heat. But the longest submits of the hot images differ by about 50 ms, and the slow phase started 3 images later. The new kernel is the likely cause.
+
+After the run, `linear.wgsl` was put back to commit 4237375 and `bun run build:wasm` made the engine again (`fn group_scale` in the .wasm).
+
+Next step: give the groups their own kernel, `linear_grouped.wgsl`, and put `linear.wgsl` back to the version of 63ce127, so that SD-Turbo runs the kernel of this run.
