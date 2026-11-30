@@ -5676,7 +5676,7 @@ Against the new kernel on the same phone and iOS (last entry, 250.42 s):
 
 - The phone got slow later: image 8 took 5.46 s, against image 5 at 6.90 s.
 - Images 11 to 20: 5.46 to 6.18 s, against 6.95 to 7.38 s.
-- Longest submit 199 ms, in image 12, against 206 ms. The other hot images stayed at 131 to 154 ms, against 183 to 204 ms.
+- Longest submit 199 ms, in image 12, against 206 ms. The other hot images (8 to 20) stayed at 130 to 154 ms, against 183 to 204 ms.
 - Every image: 1153 image bytes differ, by at most 1, against 1151 with the new kernel and 1122 on iOS 26.7.1. So iOS 27.2.1, not the kernel, changed which bytes differ.
 
 The new kernel was run on a phone with an unknown start temperature, and this one after a rest, so a part of the difference can be heat. But the longest submits of the hot images differ by about 50 ms, and the slow phase started 3 images later. The new kernel is the likely cause.
