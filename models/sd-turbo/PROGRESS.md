@@ -5634,7 +5634,7 @@ Against the run of 2026-11-24 after a rest (iOS 26.7.1, the kernel before 3230a0
 
 - Images 2 to 4: 4.04, 4.36 and 4.33 s, against 4.05, 3.97 and 4.13 s.
 - The phone got slow one image earlier: image 5 took 6.90 s, against image 6 at 5.79 s.
-- Images 11 to 20: 7.00 to 7.38 s, against 6.04 to 6.27 s. The UNet ran 5.10 s in image 20, against 4.40 s.
+- Images 11 to 20: 6.95 to 7.38 s, against 6.04 to 6.27 s. The UNet ran 5.10 s in image 20, against 4.40 s.
 - Longest submit 206 ms, against 204 ms. The limit is 250 ms.
 - Every image: 1151 image bytes differ, by at most 1, against 1122. The new kernel rounds in another order.
 
