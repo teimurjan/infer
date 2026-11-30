@@ -5593,3 +5593,49 @@ The full entry is "2026-11-24: The shared engine base, packages/engine-core" in 
 ## 2026-11-25: The layers and the golden reader moved to packages
 
 The full entry is "2026-11-25: The layers and the golden reader move to packages" in `PROGRESS.md` at the repository root. `layers/` is now in `packages/engine-core`, and `compare/` is `packages/compare`. All 36 tests of the engine pass. Not measured on the iPhone.
+
+## 2026-11-30: "Make 20" after the packed linear kernel got scale groups
+
+The user ran the check after commit 3230a0b, which changed `packages/engine-core/src/layers/packed/linear.wgsl` (the entry "2026-11-26: A packed linear kernel with one scale per 32 values" in `models/lfm3-omni/PROGRESS.md`). The SD-Turbo UNet runs that kernel in its packed linear layers.
+
+Failed first, before the run could start:
+
+- `the certificate names 10.120.1.55, 127.0.0.1, but the Mac has 10.120.1.138, ...`, and later `... names 10.120.1.138, ... but the Mac has 10.120.1.239, ...`: the Wi-Fi address of the Mac changed twice. `bun run cert` made a new certificate each time.
+- `no iPhone is connected`: the phone had updated to iOS 27.2.1. `xcrun devicectl list devices` showed it as wired and paired, with the tunnel state "disconnected". No Trust popup came, because the phone was already paired. `xcrun devicectl device info details --device <udid>` opened the connection. The harness now does this itself (root `PROGRESS.md`).
+- `Remote Automation is turned off (turn it on via Settings > Safari > Advanced > Remote Automation)`: the update had turned it off. The user turned it on.
+
+Command: `bun run phone sd-turbo:make-20 --timeout 25`, run by the user. Device: iPhone, iOS 27.2.1. Events: `runs/20261130114012-sd-turbo-dev-test-make-20-byg8.jsonl`.
+
+```
+make-20: image 1 of 20: 120.23 s; longest submit 71.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 2 of 20: 4.04 s; longest submit 77.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 3 of 20: 4.36 s; longest submit 85.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 4 of 20: 4.33 s; longest submit 88.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 5 of 20: 6.90 s; longest submit 206.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 6 of 20: 8.25 s; longest submit 198.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 7 of 20: 8.41 s; longest submit 183.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 8 of 20: 8.08 s; longest submit 203.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 9 of 20: 7.29 s; longest submit 191.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 10 of 20: 7.17 s; longest submit 193.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 11 of 20: 7.00 s; longest submit 192.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 12 of 20: 6.95 s; longest submit 195.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 13 of 20: 7.00 s; longest submit 194.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 14 of 20: 7.01 s; longest submit 199.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 15 of 20: 7.07 s; longest submit 198.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 16 of 20: 7.10 s; longest submit 204.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 17 of 20: 7.05 s; longest submit 198.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 18 of 20: 7.28 s; longest submit 199.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 19 of 20: 7.30 s; longest submit 200.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+make-20: image 20 of 20: 7.38 s; longest submit 199.0 ms; live 0 bytes; WASM memory 25821184 bytes; 1151 image bytes differ, by at most 1
+PASSED: 20 images in 250.42 s
+```
+
+Against the run of 2026-11-24 after a rest (iOS 26.7.1, the kernel before 3230a0b, 239.13 s):
+
+- Images 2 to 4: 4.04, 4.36 and 4.33 s, against 4.05, 3.97 and 4.13 s.
+- The phone got slow one image earlier: image 5 took 6.90 s, against image 6 at 5.79 s.
+- Images 11 to 20: 7.00 to 7.38 s, against 6.04 to 6.27 s. The UNet ran 5.10 s in image 20, against 4.40 s.
+- Longest submit 206 ms, against 204 ms. The limit is 250 ms.
+- Every image: 1151 image bytes differ, by at most 1, against 1122. The new kernel rounds in another order.
+
+Not known: whether the slower hot images come from the kernel or from iOS 27.2.1. Both changed between the two runs. A run of commit 63ce127 (the kernel before the change) on the same phone, after a rest, can separate them.
