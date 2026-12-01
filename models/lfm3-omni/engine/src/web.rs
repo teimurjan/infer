@@ -14,7 +14,10 @@ use wasm_bindgen::prelude::{JsError, JsValue, wasm_bindgen};
 // Our GPU connection, our error type, and the weights.
 use engine_core::error::EngineError;
 use engine_core::gpu::Gpu;
+use engine_core::profile::{best_mode, start_profile};
 use engine_core::weights::{GpuWeights, WeightBytes, WeightUpload};
+// A clock that works in the browser.
+use web_time::Instant;
 
 // The loop and the forms of the token table.
 use crate::generate::Generator;
@@ -54,6 +57,8 @@ pub struct Answer {
     differences: Vec<f32>,
     prompt_seconds: f64,
     word_seconds: Vec<f64>,
+    // The copy line and the kernel table of the words, or empty without a profile.
+    profile: String,
 }
 
 // The fields that JavaScript can read. wasm-bindgen copies each one into JavaScript.
@@ -81,6 +86,12 @@ impl Answer {
     #[wasm_bindgen(getter, js_name = wordSeconds)]
     pub fn word_seconds(&self) -> Vec<f64> {
         self.word_seconds.clone()
+    }
+
+    // `answer.profile`: the copy line and the kernel table of the words, or "" without a profile.
+    #[wasm_bindgen(getter)]
+    pub fn profile(&self) -> String {
+        self.profile.clone()
     }
 }
 
@@ -162,10 +173,11 @@ impl Engine {
         self.gpu.take_longest_submit()
     }
 
-    // JavaScript: `await engine.answer(layersName, tableName, promptIds, maxNew, expectedScores)`. Answer the prompt with the
-    // loaded files `layersName` and `tableName` (a packed token table). With expected scores ([steps][vocabulary], or empty),
-    // each step's scores are compared with them. The page must not load or free weights until the promise settles.
-    pub fn answer(&self, layers_name: String, table_name: String, prompt: Vec<u32>, max_new: u32, expected: Vec<f32>) -> Promise {
+    // JavaScript: `await engine.answer(layersName, tableName, promptIds, maxNew, expectedScores, profileWords)`. Answer the
+    // prompt with the loaded files `layersName` and `tableName` (a packed token table). With expected scores ([steps][vocabulary],
+    // or empty), each step's scores are compared with them. With profileWords, the profiler times every kernel of the word
+    // runs, after the prompt. The page must not load or free weights until the promise settles.
+    pub fn answer(&self, layers_name: String, table_name: String, prompt: Vec<u32>, max_new: u32, expected: Vec<f32>, profile_words: bool) -> Promise {
         let gpu = Rc::clone(&self.gpu);
         let state = Rc::clone(&self.state);
         future_to_promise(async move {
@@ -173,14 +185,21 @@ impl Engine {
             let layers = state.get(&layers_name).map_err(to_js)?;
             let table = TokenTable::<WeightBytes>::Packed(state.get(&table_name).map_err(to_js)?);
             let generator = Generator::new(&gpu, layers, table, CAPACITY).map_err(to_js)?;
+            let started = Instant::now();
+            let scores = generator.read_prompt(&gpu, &prompt).await.map_err(to_js)?;
+            let prompt_seconds = started.elapsed().as_secs_f64();
+            // The copy benchmark gives the door number of the table, then every later submit is timed per kernel.
+            let door = if profile_words { start_profile(&gpu, best_mode(&gpu)).await.map_err(to_js)?.to_string() } else { String::new() };
             let mut differences = Vec::new();
-            let (ids, timings) = generator.generate(&gpu, &prompt, max_new as usize, |step, scores| {
+            let (ids, word_seconds) = generator.answer_words(&gpu, prompt.len() as u32, scores, max_new as usize, |step, scores| {
                 // The expected scores of this step, if the page gave enough of them.
                 if let Some(golden) = expected.get(step * scores.len()..(step + 1) * scores.len()) {
                     differences.push(scores.iter().zip(golden).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max));
                 }
             }).await.map_err(to_js)?;
-            Ok(JsValue::from(Answer { ids, differences, prompt_seconds: timings.prompt_seconds, word_seconds: timings.word_seconds }))
+            // Taking the profile also ends it.
+            let profile = gpu.take_profile().map(|profile| format!("{door}\n{}", profile.table())).unwrap_or_default();
+            Ok(JsValue::from(Answer { ids, differences, prompt_seconds, word_seconds, profile }))
         })
     }
 }

@@ -2,9 +2,10 @@
 
 import type { TestSuite } from '@infer/browser/test-suite';
 import { answerTest } from './answer.ts';
+import { profileTest } from './profile.ts';
 
 export const suite: TestSuite = {
     model: 'lfm3-omni',
     title: 'LFM3-Omni',
-    tests: [answerTest],
+    tests: [answerTest, profileTest],
 };

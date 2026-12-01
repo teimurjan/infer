@@ -721,3 +721,70 @@ Against the first run: the same answer and score difference, 205.2 ms per word a
 The memory of the tab, as far as the page can see it: 1,230.4 MB of GPU buffers at the peak and 20.0 MB of WASM memory. The JS heap is not measured.
 
 The weights came from the network again, at the same address as the first run (192.168.31.188). The cache folder `lfm3-omni/` was open, and the first run wrote no line about a failed cache copy. See the correction in the root log.
+
+## 2026-12-01: A kernel profile of one word
+
+The user asked for the next step: a profile of one word on the iPhone, to see which kernels take the 205 ms.
+
+Files changed:
+
+- `engine/src/generate.rs`: `generate` is now `read_prompt` (the prompt into the memory, giving the scores of the first answer token) and `answer_words` (one run per word), so a caller can start the profiler between them.
+- `engine/src/web.rs`: `answer` takes `profileWords`. With it, the engine starts the profiler of engine-core after the prompt (`start_profile` with `best_mode`: GPU timestamps if the device has them), and `Answer.profile` gives the copy line and the kernel table of the words.
+- `client/tests/load.ts` (new): the weight load that both tests use. `client/tests/answer.ts` uses it and passes no profile.
+- `client/tests/profile.ts` (new): the test `profile`. It answers the bread prompt with 10 words, prints the table, and passes if the table is there and the 10 words are the first 10 of `golden/loop_q4`.
+- `engine/tests/profile.rs` (new): the same profile, natively on the Mac.
+
+The profiler groups the times by kernel name, so every packed matrix layer is in one row, `linear_grouped_packed`. A word has 154 of them: 13 convolution layers with 2, 11 attention layers with 5, 24 feed-forward layers with 3, and the output layer. 1386 calls / 9 word runs = 154.
+
+`cargo test --release --test profile -- --nocapture`, in `engine/`. Device: Mac native.
+
+```
+copy: 361.31 GB/s median, 373.11 GB/s best (30 submits, 256 runs per submit, 95.1 ms median submit, 100.9 ms longest)
+timing: GPU timestamps, one compute pass per dispatch; door: 361.31 GB/s
+kernel            calls   total ms    time     GB/s    door
+linear_grouped_packed   1386    1385.87   96.2%     6.36    1.8%
+attention            99      31.18    2.2%     6.71    1.9%
+rms_norm           1071      17.86    1.2%     1.32    0.4%
+swiglu              216       1.39    0.1%    14.33    4.0%
+rope                198       1.27    0.1%     1.74    0.5%
+short_conv          117       1.23    0.1%    12.43    3.4%
+copy_rows           207       1.23    0.1%     0.78    0.2%
+conv_gate           117       0.74    0.1%     3.88    1.1%
+token_rows            9       0.08    0.0%     0.95    0.3%
+all kernels        3420    1440.85  100.0%
+words: 10, runs: 9, seconds of the runs with the profiler: 1.641
+test profile_ten_words ... ok
+```
+
+`cargo test --release -- --nocapture --test-threads=1`, in `engine/`: 8 passed, 0 failed, with the score differences of the earlier entries (6.723404e-5 and 3.33786e-5). `bun run typecheck`: exit code 0.
+
+`bun run phone lfm3-omni:profile --timeout 20`. Device: iPhone 16 Pro Max, iOS 27.2.1. Events: `runs/20261201093509-lfm3-omni-dev-test-profile-szrd.jsonl`. The first try stopped with `Could not create a session: Some devices were found, but could not be used:`, because the phone was locked. The lines below are in the order of the table; the harness printed them in the order they arrived.
+
+```
+copy: 47.20 GB/s median, 47.72 GB/s best (30 submits, 32 runs per submit, 91.0 ms median submit, 94.0 ms longest)
+timing: GPU timestamps, one compute pass per dispatch; door: 47.20 GB/s
+kernel            calls   total ms    time     GB/s    door
+linear_grouped_packed   1386    2211.67   98.4%     3.99    8.4%
+attention            99      19.93    0.9%    20.91   44.3%
+rms_norm           1071      12.88    0.6%     1.83    3.9%
+short_conv          117       0.68    0.0%    22.71   48.1%
+rope                198       0.59    0.0%     3.74    7.9%
+swiglu              216       0.52    0.0%    38.63   81.9%
+copy_rows           207       0.47    0.0%     2.06    4.4%
+conv_gate           117       0.29    0.0%     9.99   21.2%
+token_rows            9       0.06    0.0%     1.25    2.7%
+all kernels        3420    2247.08  100.0%
+9 word runs with the profiler: mean 228.9 ms
+the 10 words are the first 10 of PyTorch: true
+PASSED: profile table printed
+```
+
+What the numbers say:
+
+- The packed matrix layers take 98.4% of a word on the iPhone: 2211.67 ms / 9 = 245.7 ms per word. They read 3.99 GB/s, 8.4% of the copy speed of 47.20 GB/s.
+- Everything else together takes 35.41 ms / 9 = 3.9 ms per word.
+- The sum of the kernel times per word (2247.08 ms / 9 = 249.7 ms) is larger than the mean time of a word run with the profiler (228.9 ms). Not known why. The profiler runs each dispatch in its own compute pass with timestamps, which is not the same as a normal run.
+- A word reads the 973.8 MB of weights once. At the copy speed, that is 973.8 MB / 47.2 GB/s = 20.6 ms. Speech in real time needs 80 ms per word, so the matrix layers must reach about 12.2 GB/s, 3.1 times the 3.99 GB/s of today.
+- The kernel computes 8 rows at a time, but a word has 1 row.
+
+Next step: a packed matrix-vector kernel for one row, in engine-core, checked against the test of `grouped_linear.rs`, then the profile again.

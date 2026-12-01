@@ -3,11 +3,9 @@
 import type { TestCase } from '@infer/browser/test-suite';
 import type { Answer } from '../../engine/pkg/lfm3_engine.js';
 import { readLoopGolden } from '../golden.ts';
-import { LAYERS_FILE, TABLE_FILE, loadWeights, openCache } from '../weights.ts';
+import { LAYERS_FILE, TABLE_FILE } from '../weights.ts';
+import { MB, loadModel } from './load.ts';
 import { session } from './session.ts';
-
-// Bytes in one MB, as in PROGRESS.md.
-const MB = 1e6;
 // The largest score difference that passes, the same as engine/tests/generate.rs.
 const SCORE_TOLERANCE = 1e-3;
 // The golden set of the 4-bit weights.
@@ -19,19 +17,12 @@ export const answerTest: TestCase = {
     description: `Streams ${LAYERS_FILE} and ${TABLE_FILE}, answers the 353-token bread prompt word by word, and compares every step with PyTorch (golden/${GOLDEN_SET}).`,
     async run({ say, metric }) {
         const { engine, wasmMemory } = await session();
-        const folder = await openCache();
-        say(folder ? 'cache: OPFS folder lfm3-omni/' : 'cache: off, this browser cannot write OPFS files from a page');
         try {
-            for (const name of [LAYERS_FILE, TABLE_FILE]) {
-                const result = await loadWeights(engine, folder, name, () => {});
-                say(result.line);
-                say(`${name}: from ${result.from}, ${result.received} bytes in ${result.seconds.toFixed(2)} s, ${(result.received / MB / result.seconds).toFixed(1)} MB/s`);
-                if (result.cacheError) say(`${name}: the cache copy stopped: ${result.cacheError}`);
-            }
+            await loadModel(engine, say);
             const golden = await readLoopGolden(GOLDEN_SET);
             // Start the longest submit from zero, so the line below is the one of the answer.
             engine.takeLongestSubmit();
-            const answer = (await engine.answer(LAYERS_FILE, TABLE_FILE, golden.prompt, golden.answer.length, golden.scores)) as Answer;
+            const answer = (await engine.answer(LAYERS_FILE, TABLE_FILE, golden.prompt, golden.answer.length, golden.scores, false)) as Answer;
             const ids = answer.ids;
             const same = ids.length === golden.answer.length && ids.every((id, index) => id === golden.answer[index]);
             const largest = answer.differences.reduce((most, value) => Math.max(most, value), 0);

@@ -78,23 +78,32 @@ impl<'a, S: WeightSource> Generator<'a, S> {
 
     // Answer `prompt` with up to `max_new` tokens. `on_step` sees the scores of each step before its token is chosen.
     // Returns the answer, its stop token included, and its timings.
-    pub async fn generate(&self, gpu: &Gpu, prompt: &[u32], max_new: usize, mut on_step: impl FnMut(usize, &[f32])) -> Result<(Vec<u32>, Timings), EngineError> {
-        let bind = |rows| Run::bind(gpu, self.layers, &self.table, &self.output, &self.memory, rows);
-        // The prompt: full chunks, then the rest. The scores of the last run are those of the first answer token.
+    pub async fn generate(&self, gpu: &Gpu, prompt: &[u32], max_new: usize, on_step: impl FnMut(usize, &[f32])) -> Result<(Vec<u32>, Timings), EngineError> {
         let started = Instant::now();
+        let scores = self.read_prompt(gpu, prompt).await?;
+        let prompt_seconds = started.elapsed().as_secs_f64();
+        let (answer, word_seconds) = self.answer_words(gpu, prompt.len() as u32, scores, max_new, on_step).await?;
+        Ok((answer, Timings { prompt_seconds, word_seconds }))
+    }
+
+    // Run the prompt into the memory, in full chunks and then the rest. Returns the scores of the first answer token.
+    pub async fn read_prompt(&self, gpu: &Gpu, prompt: &[u32]) -> Result<Vec<f32>, EngineError> {
         let chunk = PROMPT_CHUNK_ROWS.min(prompt.len() as u32);
-        let full = bind(chunk)?;
+        let full = self.bind(gpu, chunk)?;
         let rest = prompt.len() as u32 % chunk;
-        let last = if rest == 0 { None } else { Some(bind(rest)?) };
+        let last = if rest == 0 { None } else { Some(self.bind(gpu, rest)?) };
         let mut last_run = &full;
         for (index, ids) in prompt.chunks(chunk as usize).enumerate() {
             last_run = if ids.len() as u32 == chunk { &full } else { last.as_ref().ok_or(EngineError::EmptyInput)? };
             last_run.run(gpu, &self.memory, ids, index as u32 * chunk).await?;
         }
-        let mut scores = last_run.model.scores(gpu).await?;
-        let prompt_seconds = started.elapsed().as_secs_f64();
-        // One run per new token.
-        let word = bind(1)?;
+        last_run.model.scores(gpu).await
+    }
+
+    // Choose up to `max_new` tokens, one run each, after `start` positions of the memory, from the scores of the first one.
+    // `on_step` sees the scores of each step before its token is chosen. Returns the tokens and the seconds of each run.
+    pub async fn answer_words(&self, gpu: &Gpu, start: u32, mut scores: Vec<f32>, max_new: usize, mut on_step: impl FnMut(usize, &[f32])) -> Result<(Vec<u32>, Vec<f64>), EngineError> {
+        let word = self.bind(gpu, 1)?;
         let mut answer = Vec::new();
         let mut word_seconds = Vec::new();
         for step in 0..max_new {
@@ -104,13 +113,18 @@ impl<'a, S: WeightSource> Generator<'a, S> {
             if STOP_IDS.contains(&token) || step + 1 == max_new {
                 break;
             }
-            // The new token is at position prompt length + step.
+            // The new token is at position start + step.
             let started = Instant::now();
-            word.run(gpu, &self.memory, &[token], prompt.len() as u32 + step as u32).await?;
+            word.run(gpu, &self.memory, &[token], start + step as u32).await?;
             scores = word.model.scores(gpu).await?;
             word_seconds.push(started.elapsed().as_secs_f64());
         }
-        Ok((answer, Timings { prompt_seconds, word_seconds }))
+        Ok((answer, word_seconds))
+    }
+
+    // The model and its token rows for runs of `rows` tokens.
+    fn bind(&self, gpu: &Gpu, rows: u32) -> Result<Run<'a, S>, EngineError> {
+        Run::bind(gpu, self.layers, &self.table, &self.output, &self.memory, rows)
     }
 }
 
