@@ -12,12 +12,15 @@ mod projector;
 mod input;
 // depth.rs: the depth decoder, the scores of the 12 codebooks of one speech frame.
 mod depth;
+// codec.rs: the decoder half of the codec, from the codes of the frames to the 24 kHz waveform.
+mod codec;
 
 pub use downsampler::Downsampler;
 pub use encoder::Encoder;
 pub use projector::Projector;
 pub use input::SpeechInput;
 pub use depth::{CODEBOOKS, CODES, DepthDecoder};
+pub use codec::{CodecDecoder, frame_latents};
 pub use features::{MEL_BINS, MEL_FILTERS, frame_count, log_mel};
 
 // The token id of <|audio|>, the placeholder of one audio row in the prompt (audio_token_id in config.json).

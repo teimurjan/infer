@@ -1,7 +1,9 @@
-// A stack of LFM2 or LFM3 layers without the sandwich norm, run over a whole short sequence at once: the audio encoder
-// (17 LFM2 layers over the rows of a recording) and the depth decoder (3 LFM3 layers over the 12 slots of a frame).
+// A stack of LFM2 or LFM3 layers, run over a whole short sequence at once: the audio encoder (17 LFM2 layers over the
+// rows of a recording), the depth decoder (3 LFM3 layers over the 12 slots of a frame), and the decoder of the codec
+// (8 LFM3 layers with the sandwich norm over 6 rows per speech frame).
 // Every row is at positions 0 to rows - 1, and the memory of each layer holds exactly these rows. Each layer:
 // hidden += branch(operator_norm(hidden)), then hidden += w2(silu(w1(n)) * w3(n)) with n = ffn_norm(hidden).
+// With the sandwich norm, each branch is normed again before the add (post_operator_norm, post_ffn_norm).
 // The branch is a short convolution, or attention with a norm per head and RoPE on all pairs.
 
 // Our GPU connection, kernels, our error type, buffers, and the weights.
@@ -46,6 +48,8 @@ pub struct StackSettings {
     pub names: AttentionNames,
     // The weight of the final norm, after the prefix.
     pub final_norm: &'static str,
+    // True: each branch is normed again before the add (use_sandwich_norm of LFM3).
+    pub sandwich: bool,
 }
 
 // A stack bound for `rows` rows, from `hidden` [rows][width], which it changes in place, into `output` [rows][width].
@@ -76,6 +80,8 @@ impl Stack {
         let output = buffer("stack output", width);
         let mut kernels = Vec::new();
         let mut wide = Vec::new();
+        // How each branch joins the hidden state.
+        let (branch_residual, ffn_residual) = if settings.sandwich { (Residual::PostNorm("post_operator_norm"), Residual::PostNorm("post_ffn_norm")) } else { (Residual::Plain, Residual::Plain) };
         for index in layers {
             let layer = format!("{prefix}layers.{index}.");
             let name = |part: &str| format!("{layer}{part}.weight");
@@ -114,8 +120,8 @@ impl Stack {
                     bind_linear(gpu, weights, &name("conv.out_proj"), rows, &mixed, &branch)?,
                 ]);
             }
-            kernels.push(bind_residual(gpu, weights, &layer, Residual::Plain, [rows, width], hidden, &branch)?);
-            let (feed_forward, buffers) = bind_feed_forward(gpu, weights, &layer, rows, hidden, &normed, &branch, Residual::Plain)?;
+            kernels.push(bind_residual(gpu, weights, &layer, branch_residual, [rows, width], hidden, &branch)?);
+            let (feed_forward, buffers) = bind_feed_forward(gpu, weights, &layer, rows, hidden, &normed, &branch, ffn_residual)?;
             kernels.extend(feed_forward);
             wide.extend(buffers);
         }

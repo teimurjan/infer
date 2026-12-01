@@ -27,6 +27,7 @@ const SETTINGS: StackSettings = StackSettings {
     rope_theta: 1_000_000.0,
     names: AttentionNames { query: "q_proj", key: "k_proj", value: "v_proj", output: "out_proj", query_norm: "q_layernorm", key_norm: "k_layernorm", gate: None },
     final_norm: "embedding_norm.weight",
+    sandwich: false,
 };
 
 // The encoder bound for `rows` rows, from `hidden` [rows][768], which it changes in place, into `output` [rows][768].

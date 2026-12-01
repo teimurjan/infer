@@ -6,7 +6,9 @@
 
 # Writes the weights of the speech output that the engine has so far to weights/speech_out.bin and .json, in float32:
 # the depth decoder, and the codebook embedding of the language model (codebook_embedding.weight, [12 x 2017][2048]),
-# whose rows are the next input after each speech frame. The 12 code tables of the depth decoder (depth_embeddings.<i>.embedding, [2017][1024] each) become one tensor
+# whose rows are the next input after each speech frame, and the decoder half of the codec (audio_tokenizer/model.safetensors)
+# behind "codec.": quantizer.project_out, from_quantizer, decoder.lfm and decoder.lin. decoder.lin has 1282 outputs; the
+# linear kernel of the engine computes 4 outputs at once, so its weight and bias get 2 rows of zeros, to 1284. The 12 code tables of the depth decoder (depth_embeddings.<i>.embedding, [2017][1024] each) become one tensor
 # depth.code_tables [12][2017][1024], and their 12 norms one tensor depth.code_norms [12][1024], so that one kernel
 # reaches every codebook through one binding. The other names keep their place after "depth.".
 # Run it in the model folder: `uv run python/export_speech_out.py`.
@@ -29,6 +31,9 @@ REVISION = "c01718a568e53ae936e6b5e1ff5ab2de7d7f388b"
 DEPTH = "model.depth_decoder."
 # The codebooks of a frame.
 CODEBOOKS = 12
+# The codec file, and the start of the names of its decoder half.
+CODEC_FILE = "audio_tokenizer/model.safetensors"
+CODEC_DECODER = ("quantizer.project_out.", "from_quantizer.", "decoder.")
 
 
 # One tensor as float32, for the writer.
@@ -48,8 +53,22 @@ def tensors(reader):
     yield entry("codebook_embedding.weight", reader.get_tensor("model.codebook_embedding.weight"))
 
 
+# The outputs of decoder.lin after its rows of zeros: a multiple of 4.
+LIN_ROWS = 1284
+
+
+# The decoder half of the codec, with decoder.lin padded to LIN_ROWS rows.
+def codec_tensors(reader):
+    for name in sorted(name for name in reader.keys() if name.startswith(CODEC_DECODER)):
+        values = reader.get_tensor(name)
+        if name.startswith("decoder.lin."):
+            values = torch.cat([values, values.new_zeros((LIN_ROWS - values.shape[0], *values.shape[1:]))])
+        yield entry("codec." + name, values)
+
+
 source = hf_hub_download(MODEL_ID, "model.safetensors", revision=REVISION)
+codec_source = hf_hub_download(MODEL_ID, CODEC_FILE, revision=REVISION)
 Path("weights").mkdir(exist_ok=True)
-with safe_open(source, framework="pt") as reader:
-    size = write_weight_file(Path("weights/speech_out"), tensors(reader))
+with safe_open(source, framework="pt") as reader, safe_open(codec_source, framework="pt") as codec_reader:
+    size = write_weight_file(Path("weights/speech_out"), (item for part in (tensors(reader), codec_tensors(codec_reader)) for item in part))
 print(f"speech_out: {size} bytes, float32")

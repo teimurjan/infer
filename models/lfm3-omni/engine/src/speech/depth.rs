@@ -36,6 +36,7 @@ const SETTINGS: StackSettings = StackSettings {
     rope_theta: 1_000_000.0,
     names: AttentionNames { query: "q_proj", key: "k_proj", value: "v_proj", output: "o_proj", query_norm: "q_norm", key_norm: "k_norm", gate: Some("gate_proj") },
     final_norm: "embedding_norm.weight",
+    sandwich: false,
 };
 
 // The depth decoder bound to one hidden state.

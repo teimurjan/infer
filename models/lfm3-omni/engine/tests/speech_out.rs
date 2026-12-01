@@ -12,13 +12,17 @@ use common::{model_folder, run_and_compare};
 use engine_core::gpu::Gpu;
 use engine_core::memory::MemoryCategory;
 use engine_core::weights::{WeightFile, load_to_gpu};
-use lfm3_engine::speech::{CODEBOOKS, CODES, DepthDecoder};
+use lfm3_engine::speech::{CODEBOOKS, CODES, CodecDecoder, DepthDecoder};
 use lfm3_engine::{Generator, TokenTable};
 
 // The largest score difference we accept in a pass of the depth decoder.
 const TOLERANCE: f32 = 1e-3;
 // Values of one hidden state of the language model.
 const HIDDEN: usize = 2048;
+// The largest difference we accept in the waveform of the codec, whose samples reach 0.67.
+const WAVEFORM_TOLERANCE: f32 = 1e-3;
+// The largest difference we accept in the steps of the codec before the waveform.
+const CODEC_TOLERANCE: f32 = 1e-3;
 // The largest difference we accept in the hidden state that a frame starts from.
 const HIDDEN_TOLERANCE: f32 = 1e-3;
 // The repetition penalty and the most frames of dump_speech_out_golden.py.
@@ -26,6 +30,27 @@ const REPETITION_PENALTY: f32 = 1.2;
 const MAX_FRAMES: usize = 64;
 // The memory of the language model: the prompt, <|audio_start|> and the frames.
 const CAPACITY: u32 = 128;
+
+// The rate of the codec output.
+const OUTPUT_RATE: u32 = 24_000;
+
+// Write `samples` (from -1 to 1) as a 16-bit mono WAV file of OUTPUT_RATE: a 44-byte header, then the samples.
+fn write_wav(path: &std::path::Path, samples: &[f32]) {
+    let data: Vec<u8> = samples.iter().flat_map(|&sample| ((sample.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
+    let mut bytes = Vec::with_capacity(44 + data.len());
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    // The format block: its 16 bytes, PCM (1), 1 channel, the rate, bytes per second, bytes per sample (2), bits per sample (16).
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&[1u16.to_le_bytes(), 1u16.to_le_bytes()].concat());
+    bytes.extend_from_slice(&[OUTPUT_RATE.to_le_bytes(), (OUTPUT_RATE * 2).to_le_bytes()].concat());
+    bytes.extend_from_slice(&[2u16.to_le_bytes(), 16u16.to_le_bytes()].concat());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&data);
+    std::fs::write(path, bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
 
 // The values and the shape of golden/speech_out/<name>.safetensors.
 fn golden(name: &str) -> (Vec<f32>, Vec<usize>) {
@@ -102,5 +127,38 @@ fn speech_frames_match_pytorch() {
         assert!(largest <= HIDDEN_TOLERANCE, "largest hidden difference {largest:e} is above {HIDDEN_TOLERANCE:e}");
         assert!(speech_answer.ended, "the speech must end with an end frame");
         assert_eq!(speech_answer.frames, expected, "the frames must be the PyTorch frames");
+    });
+}
+
+#[test]
+fn codec_matches_pytorch() {
+    pollster::block_on(async {
+        let gpu = Gpu::new().await.unwrap_or_else(|error| panic!("{error}"));
+        let weights = load_to_gpu(&gpu, &model_folder().join("weights/speech_out.bin")).await.unwrap_or_else(|error| panic!("{error}"));
+        let (codes, shape) = golden("frame_codes");
+        let slots = CODEBOOKS as usize;
+        let frames: Vec<[u32; 12]> = (0..shape[0]).map(|frame| std::array::from_fn(|index| codes[frame * slots + index] as u32)).collect();
+        let codec = CodecDecoder::bind(&gpu, &weights, frames.len() as u32).unwrap_or_else(|error| panic!("{error}"));
+        codec.write_codes(&gpu, &frames);
+        let (waveform, _) = golden("waveform");
+        let largest = run_and_compare(&gpu, "codec waveform", codec.dispatches(), codec.audio(), &waveform).await;
+        let mut failures = Vec::new();
+        for (name, buffer) in [("codec_rows", codec.rows()), ("codec_hidden", codec.hidden())] {
+            let (expected, _) = golden(name);
+            let actual = gpu.read_f32(buffer).await.unwrap_or_else(|error| panic!("{error}"));
+            let step = actual.iter().zip(&expected).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            println!("{name}: largest difference from PyTorch {step:e}");
+            // `<=` is false for NaN, so a NaN also fails.
+            if !(step <= CODEC_TOLERANCE) {
+                failures.push(format!("{name}: {step:e}"));
+            }
+        }
+        // The waveform of the engine, to listen to next to golden/speech_out/answer.wav.
+        let audio = gpu.read_f32(codec.audio()).await.unwrap_or_else(|error| panic!("{error}"));
+        let path = model_folder().join("golden/speech_out/engine_answer.wav");
+        write_wav(&path, &audio);
+        println!("frames: {}, samples: {} (PyTorch {}), dispatches: {}; written: {}", frames.len(), audio.len(), waveform.len(), codec.dispatches().len(), path.display());
+        assert!(failures.is_empty(), "largest difference above {CODEC_TOLERANCE:e}: {failures:?}");
+        assert!(largest <= WAVEFORM_TOLERANCE, "largest waveform difference {largest:e} is above {WAVEFORM_TOLERANCE:e}");
     });
 }

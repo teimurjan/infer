@@ -30,6 +30,8 @@ mod gelu;
 // slot_inputs.rs and slot_scores.rs: the input and the scores of the depth decoder over its 12 slots.
 mod slot_inputs;
 mod slot_scores;
+// codec_kernels.rs: the row repeat, the spectrum, the inverse real FFT and the overlap-add of the codec waveform.
+mod codec_kernels;
 
 pub use attention::{AttentionBuffers, AttentionShape, HEAD_DIM, bind_attention};
 pub use copy_rows::{Target, bind_copy_rows};
@@ -46,6 +48,7 @@ pub use layer_norm::bind_layer_norm;
 pub use gelu::bind_gelu;
 pub use slot_inputs::{SlotBuffers, bind_slot_inputs};
 pub use slot_scores::bind_slot_scores;
+pub use codec_kernels::{InverseRfftBuffers, bind_inverse_rfft, bind_overlap_add, bind_repeat_rows, bind_spectrum};
 
 // Invocations per workgroup of the element kernels. Their .wgsl files have @workgroup_size(256).
 const WORKGROUP_SIZE: u32 = 256;

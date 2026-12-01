@@ -1327,3 +1327,64 @@ The first try of check 1 failed with `range end index 65536 out of range for sli
 `cargo test --release -- --nocapture --test-threads=1`, in `engine/`: `passed 18 failed 0 ignored 1`, with the numbers of the earlier entries.
 
 Not measured: the time of a frame. The loop reads back the scores of each pass and the hidden state of each frame to the CPU, and the language model also computes the scores of the text tokens, which a frame does not need. Not run on the iPhone. Next step: the codec, from the 30 frames of codes to the 24 kHz waveform of `golden/speech_out`.
+
+## 2026-12-01: The codec decoder
+
+The user asked for the next step: the codec, from the codes of the frames to the 24 kHz waveform of `golden/speech_out`.
+
+`LiquidCodecModel.decode` (`modeling_liquid_codec.py`), without a stream:
+
+- `LiquidCodecQuantizer.decode`: each code becomes 4 numbers by the FSQ levels [8, 7, 6, 6]: `((code // basis) % level - level // 2) / (level // 2)`, with basis [1, 8, 56, 336]. 12 codes make 48 numbers per frame. Then `project_out` (48 to 256) and `from_quantizer` (256 to 512).
+- `LiquidCodecDecoder`: each frame repeated 6 times (`F.interpolate`, `nearest-exact`), an LFM3 model of `lfm_config(sliding_window=30)` (8 layers of width 512: convolutions of 7 taps, and sliding attention in layers 2, 4 and 6 with 8 query heads and 2 key heads of 64 values, the gate, RoPE theta 1e6 on all pairs, feed-forward 2304, and the sandwich norm), then `lin` (512 to 1282): the log magnitude and the angle of 641 bins per row.
+- `LiquidCodecISTFT`: `torch.fft.irfft` of 1280 samples times the Hann window, `F.fold` with a hop of 320, and the same fold of the squared window as the envelope. `decode` drops `(1280 - 320) / 2 = 480` samples at each end and divides by the envelope. 30 frames make 180 rows and 57600 samples.
+
+Failed first:
+
+- The codec of the golden script ran in bfloat16: `codec dtype torch.bfloat16 lin torch.bfloat16 istft window torch.float32` (its `config.json` has `"dtype": "bfloat16"`). The golden script now turns it to float32 (`processor.audio_tokenizer.float()`), and the waveform peak went from 0.6714 to 0.6725. The frames and codes did not change.
+- `out_features is 1282, it must be a positive multiple of 4`: the linear kernel of engine-core computes 4 outputs at once. `export_speech_out.py` pads `decoder.lin` with 2 rows of zeros to 1284, and the spectrum kernel reads rows of 1284 values.
+- `Shader 'spectrum' parsing error: name target is a reserved keyword`, as in the entry "The word-by-word loop". Renamed.
+
+Files added:
+
+- `engine/src/speech/codec.rs`: `frame_latents` (the FSQ numbers, on the CPU, with a unit test of the lowest and highest code) and `CodecDecoder`, bound for a number of frames: `project_out`, `from_quantizer`, the row repeat, the stack, `lin`, the spectrum, the inverse FFT and the overlap-add. The cos and sin tables of 2 pi j / 1280 are made in float64. The Hann window is the one of the checkpoint (`decoder.istft.window`).
+- `engine/src/kernels/repeat_rows.wgsl`, `spectrum.wgsl` (log magnitude and angle to real and imaginary parts), `inverse_rfft.wgsl` (`(Re X0 + (-1)^n Re X640 + 2 sum (Re Xk cos - Im Xk sin)) / 1280` times the window, as a direct sum over the 641 bins), `overlap_add.wgsl`, and their bindings in `codec_kernels.rs`.
+- `engine/tests/speech_out.rs`: `codec_matches_pytorch`, from `frame_codes` against `waveform`, `codec_rows` and `codec_hidden`. It writes the waveform of the engine to `golden/speech_out/engine_answer.wav`.
+
+Files changed:
+
+- `engine/src/stack.rs`: `sandwich` in the settings: each branch is normed again before the add (`post_operator_norm`, `post_ffn_norm`). The encoder and the depth decoder pass `false`.
+- `python/export_speech_out.py`: also writes the decoder half of the codec behind `codec.`: `speech_out: 679362816 bytes`.
+- `python/dump_speech_out_golden.py`: the float32 codec, and `codec_rows` and `codec_hidden` from forward hooks.
+
+`uv run python/dump_speech_out_golden.py`, in the model folder. Device: Mac Python. It took 1 min 4.1 s.
+
+```
+answer tokens: 32, the first: [125012, 125032, 125032]; frames: 30, 2.40 s; depth calls: 93; orders: 31
+codes of the first frame: [591, 603, 1632, 689, 1208, 399, 147, 1566, 1032, 1044, 1460, 1753]; order of the first frame: [8, 0, 5, 9, 7, 4, 2, 10, 3, 1, 11, 6]
+codec rows: [30, 512], codec hidden: [180, 512]
+waveform: 57600 samples, 2.40 s at 24000 Hz, largest value 0.6725
+golden/speech_out: 11 tensors
+```
+
+`cargo test --release --test speech_out codec -- --nocapture`, in `engine/`. Device: Mac native.
+
+```
+codec waveform: largest difference from PyTorch 2.3245811e-6, largest value 0.67245024
+codec_rows: largest difference from PyTorch 3.33786e-6
+codec_hidden: largest difference from PyTorch 4.2915344e-6
+frames: 30, samples: 57600 (PyTorch 57600), dispatches: 122; written: /Users/teimurgasanov/Projects/infer/models/lfm3-omni/golden/speech_out/engine_answer.wav
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.35s
+```
+
+`afinfo golden/speech_out/engine_answer.wav`: `1 ch, 24000 Hz, Int16`, `estimated duration: 2.400000 sec`.
+
+Deliberate-bug checks:
+
+1. No division by the envelope: `codec waveform: largest difference from PyTorch 3.362257e-1`, `codec_hidden` still `4.2915344e-6`, test failed.
+2. No sandwich norm in the codec: `codec_hidden: largest difference from PyTorch 8.7224045e0`, `codec waveform: 2.909999e0`, test failed.
+
+Both bugs were then removed (`cmp` with the saved copies). The steps of the check show where a bug is.
+
+`cargo test --release -- --nocapture --test-threads=1`, in `engine/`: `passed 20 failed 0 ignored 1`.
+
+The engine now makes the whole spoken answer on the Mac: the frames (entry "The frames of a spoken answer") and their waveform. Not done: the two parts run in separate tests from golden inputs, not as one call. Not measured: the time of the codec. Not run on the iPhone. The speech output weights are float32 (679.4 MB). Next step: one call from the prompt to the waveform, then 8-bit weights and the iPhone.

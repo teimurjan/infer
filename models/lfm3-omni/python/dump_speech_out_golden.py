@@ -12,6 +12,8 @@
 # is the order of the codebooks of each frame (torch.randperm). The script records that order.
 # It saves the prompt ids, the hidden state, order and codes of every frame, the inputs and the scores of the depth
 # decoder for the 3 passes of the first frame, and the 24 kHz waveform of the codec, also as golden/speech_out/answer.wav.
+# The codec loads in bfloat16 (its config.json), so the script turns it to float32 first, as the engine runs it, and keeps
+# two steps of its decoder: the rows after from_quantizer, and the output of its LFM3 model.
 # Run it in the model folder: `uv run python/dump_speech_out_golden.py`.
 
 # json writes the manifest. wave writes the 16-bit recording.
@@ -70,7 +72,7 @@ torch.set_grad_enabled(False)
 SET_DIR.mkdir(parents=True, exist_ok=True)
 processor = AutoProcessor.from_pretrained(MODEL_ID, revision=REVISION, trust_remote_code=True)
 model = AutoModelForMultimodalLM.from_pretrained(MODEL_ID, revision=REVISION, dtype=torch.float32, device_map="cpu", trust_remote_code=True).eval()
-codec = processor.audio_tokenizer.eval()
+codec = processor.audio_tokenizer.float().eval()
 depth = model.model.depth_decoder
 print(f"depth decoder: {sum(parameter.numel() for parameter in depth.parameters())} parameters; codebook embedding: {model.model.codebook_embedding.weight.numel()}; codec: {sum(parameter.numel() for parameter in codec.parameters())}")
 
@@ -115,7 +117,16 @@ sampled = len(orders)
 if len(depth_calls) != 3 * sampled:
     raise SystemExit(f"expected 3 depth calls per sampled frame, got {len(depth_calls)} for {sampled}")
 
+# The two steps of the codec decoder, kept by forward hooks.
+codec_steps = {}
+step_hooks = [
+    codec.from_quantizer.register_forward_hook(lambda module, args, output: codec_steps.__setitem__("codec_rows", output[0].clone())),
+    codec.decoder.lfm.register_forward_hook(lambda module, args, output: codec_steps.__setitem__("codec_hidden", output.last_hidden_state[0].clone())),
+]
 waveform = codec.decode(outputs.audio_codes[:1, :, :frames]).audio_values[0].reshape(-1)
+for step_hook in step_hooks:
+    step_hook.remove()
+print(f"codec rows: {list(codec_steps['codec_rows'].shape)}, codec hidden: {list(codec_steps['codec_hidden'].shape)}")
 write_wav(SET_DIR / "answer.wav", waveform.numpy())
 print(f"waveform: {waveform.shape[0]} samples, {waveform.shape[0] / OUTPUT_RATE:.2f} s at {OUTPUT_RATE} Hz, largest value {float(waveform.abs().max()):.4f}")
 
@@ -129,4 +140,5 @@ save({
     "first_depth_masked": torch.stack([call[2][0] for call in depth_calls[:3]]).to(torch.int64),
     "first_depth_scores": torch.stack([call[3][0] for call in depth_calls[:3]]),
     "waveform": waveform,
+    **codec_steps,
 })
