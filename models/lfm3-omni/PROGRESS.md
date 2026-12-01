@@ -1108,3 +1108,73 @@ So the GPU of the Mac was slower at times during these runs. `pmset -g therm`: n
 The LFM3 numbers of this run, after the change of the attention kernel in the last entry: `next scores: largest difference from PyTorch 4.673004e-5, best token 41176` in the language model test (5.1498413e-5 before).
 
 Not measured: the speech input on the iPhone, and its time. The speech weights are still float32 (461 MB). The WASM engine is not rebuilt since the last two entries. Next step: the speech input in the page, with its weights at 8 bits, and the spoken question answered on the iPhone.
+
+## 2026-12-01: The spoken question on the iPhone
+
+The user asked for the next step: the speech input in the page, with its weights at 8 bits, and the spoken question answered on the iPhone.
+
+Files changed and added:
+
+- `python/export_speech_in.py`: `--bits` and `--group`. With them, the 2-D weights of the encoder layers and of the projector are packed by `group_quant.py` into `weights/speech_in_q<bits>`. The mel filters, the downsampler, the norms and the convolution taps stay float32.
+- `python/dump_speech_golden.py`: `--speech-bits`, `--text-bits` and `--group`. With them, PyTorch runs with the 2-D weights of the encoder layers and the projector rounded to the speech bits, and every 2-D weight of the language model rounded to the text bits, as the files of the page hold them. The set goes to `golden/speech_q<speech>_q<text>`.
+- `engine/src/speech/input.rs` (new): `SpeechInput`, the downsampler, the encoder and the projector bound for the features of one recording, run in timed submits of at most 40 dispatches (`submit_within_limit`), with `rows()` and `tokens()`.
+- `engine/src/web.rs`: `answerSpeech(layersName, tableName, speechName, waveform, promptIds, maxNew, expectedScores)`: the features on the CPU with the mel filters of the speech file (read back from the GPU), `SpeechInput`, `read_prompt_with_audio`, and the words. `Answer` has `featuresSeconds` and `speechSeconds`.
+- `engine/tests/speech_in.rs`: the whole question uses `SpeechInput`. A second test runs it with `speech_in_q8.bin`, `layers_q4.bin` and `embed_q4.bin` against `golden/speech_q8_q4`.
+- `client/weights.ts` (`SPEECH_FILE`), `client/golden.ts` (`readSpeechGolden`), `client/tests/load.ts` (more files to load), `client/tests/speech.ts` and `index.ts`: the test `speech` of the page.
+
+`uv run python/export_speech_in.py --bits 8 --group 32`, in the model folder. Device: Mac Python.
+
+```
+speech_in_q8: 132406784 bytes, 2-D weights of the encoder layers and the projector at 8 bits, one scale per 32 values
+```
+
+The file has 278 tensors, 101 of them int8: 10 convolution layers with 5 matrices, 7 attention layers with 7, and the 2 of the projector. The float32 file has 461,217,280 bytes.
+
+`uv run python/dump_speech_golden.py --speech-bits 8 --text-bits 4`, in the model folder. Device: Mac Python. It took 48.2 s.
+
+```
+question: "What is the capital of France? Answer in one word.", 54101 samples, 3.38 s
+rounded 101 speech weights to 8 bits and 154 language model weights to 4 bits, one scale per 32 values
+features: [1, 128, 337], valid frames 337; prompt ids: 65, audio tokens 43
+next scores: best token 41176
+answer ids (2): [41176, 124900]
+answer: "Paris<|im_end|>"
+golden/speech_q8_q4: 26 tensors
+```
+
+`cargo test --release --test speech_in -- --nocapture --test-threads=1`, in `engine/`. Device: Mac native. `test result: ok. 7 passed`, with these lines of the two whole questions:
+
+```
+speech_q8_q4: next scores: largest difference from PyTorch 5.2452087e-5, largest value 26.868256
+speech_q8_q4: answer ids: [41176, 124900], PyTorch: [41176, 124900]
+speech: next scores: largest difference from PyTorch 9.250641e-5, largest value 28.891844
+speech: answer ids: [41176, 124900], PyTorch: [41176, 124900]
+```
+
+`wasm-pack build --release --target web --out-dir pkg`, in `engine/`: `ready to publish`. `bun run typecheck`: exit code 0.
+
+`bun run phone lfm3-omni:speech --timeout 20`. Device: iPhone 16 Pro Max, iOS 27.2.1. Events: `runs/20261201110458-lfm3-omni-dev-test-speech-403u.jsonl`.
+
+```
+  13.9 s  speech: layers_q4: from network, 826319872 bytes in 13.57 s, 60.9 MB/s
+  15.9 s  speech: embed_q4: from network, 147464192 bytes in 2.05 s, 72.0 MB/s
+  17.9 s  speech: speech_in_q8: from network, 132406784 bytes in 1.94 s, 68.4 MB/s
+  17.9 s  speech: speech_in_q8: 278 tensors in 278 GPU buffers, 132404992 bytes, largest buffer 12582912 bytes
+  18.0 s  speech: recording: 54101 samples, 3.38 s; prompt: 65 tokens
+  19.7 s  speech: first scores: largest difference from PyTorch 5.627e-5
+  19.7 s  speech: features: 26.0 ms on the CPU; speech input: 671.0 ms on the GPU
+  19.7 s  speech: prompt: 849.0 ms; answer: 2 tokens [41176, 124900]; longest submit 39.0 ms
+  19.7 s  speech: same answer as PyTorch: true
+  19.7 s  speech: GPU: peak 1389751560 bytes, live 1106189056 bytes; WASM memory 5767168 bytes
+PASSED: same answer, first scores within 5.63e-5, speech input 671 ms
+```
+
+What the numbers say:
+
+- The iPhone answers the spoken question with the PyTorch answer of the same rounded weights, "Paris" and the end token, and its first scores are within 5.63e-5.
+- For 3.38 s of speech: the features take 26.0 ms on the CPU (WASM), the speech input 671.0 ms on the GPU, and the 65-token prompt 849.0 ms. So the answer starts about 1.55 s after the end of the question.
+- The longest submit was 39.0 ms, 16% of the 250 ms limit.
+- The GPU peak was 1,389.8 MB: 1,106.2 MB of weights (973.8 MB of the language model and 132.4 MB of speech) and the rest for the memory, the activations and the scores. WASM memory: 5.8 MB.
+- The page reads the prompt ids from the golden set. A real conversation needs the tokenizer and the chat template in the page, and the recording from the microphone.
+
+Not measured: why the speech input takes 671 ms for 43 rows. It runs 7 timed submits, each waiting for the GPU, and the encoder matrices of 43 rows use `linear_grouped.wgsl`. A profile can tell. Next step: plan step 6, speech out: a golden set of one spoken answer, then the depth decoder.

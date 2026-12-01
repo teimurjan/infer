@@ -8,6 +8,8 @@ import { urls } from './urls.ts';
 // The 24 layers and the token table, every 2-D weight at 4 bits with one scale per 32 values (python/export_weights.py).
 export const LAYERS_FILE = 'layers_q4';
 export const TABLE_FILE = 'embed_q4';
+// The speech input: the encoder layers and the projector at 8 bits, the downsampler in float32 (python/export_speech_in.py).
+export const SPEECH_FILE = 'speech_in_q8';
 
 // The cache folder of LFM3-Omni, apart from the folder of SD-Turbo.
 const CACHE_FOLDER = 'lfm3-omni';

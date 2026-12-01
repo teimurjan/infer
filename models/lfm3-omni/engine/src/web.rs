@@ -19,9 +19,12 @@ use engine_core::weights::{GpuWeights, WeightBytes, WeightUpload};
 // A clock that works in the browser.
 use web_time::Instant;
 
-// The loop and the forms of the token table.
+// The loop, the forms of the token table, and the speech input.
 use crate::generate::Generator;
+use crate::speech::{AUDIO_TOKEN, MEL_FILTERS, SpeechInput, frame_count, log_mel};
 use crate::token_table::TokenTable;
+// Turns the bytes of the mel filters into floats.
+use engine_core::bytes::f32_from_le_bytes;
 
 // The memory of earlier tokens holds this many positions: the prompt and the answer.
 const CAPACITY: u32 = 1024;
@@ -59,6 +62,9 @@ pub struct Answer {
     word_seconds: Vec<f64>,
     // The copy line and the kernel table of the words, or empty without a profile.
     profile: String,
+    // Seconds of the features on the CPU and of the speech input on the GPU, or 0 for a prompt without speech.
+    features_seconds: f64,
+    speech_seconds: f64,
 }
 
 // The fields that JavaScript can read. wasm-bindgen copies each one into JavaScript.
@@ -92,6 +98,18 @@ impl Answer {
     #[wasm_bindgen(getter)]
     pub fn profile(&self) -> String {
         self.profile.clone()
+    }
+
+    // `answer.featuresSeconds`: the features of the recording on the CPU.
+    #[wasm_bindgen(getter, js_name = featuresSeconds)]
+    pub fn features_seconds(&self) -> f64 {
+        self.features_seconds
+    }
+
+    // `answer.speechSeconds`: the downsampler, the encoder and the projector on the GPU.
+    #[wasm_bindgen(getter, js_name = speechSeconds)]
+    pub fn speech_seconds(&self) -> f64 {
+        self.speech_seconds
     }
 }
 
@@ -199,7 +217,46 @@ impl Engine {
             }).await.map_err(to_js)?;
             // Taking the profile also ends it.
             let profile = gpu.take_profile().map(|profile| format!("{door}\n{}", profile.table())).unwrap_or_default();
-            Ok(JsValue::from(Answer { ids, differences, prompt_seconds, word_seconds, profile }))
+            Ok(JsValue::from(Answer { ids, differences, prompt_seconds, word_seconds, profile, features_seconds: 0.0, speech_seconds: 0.0 }))
+        })
+    }
+
+    // JavaScript: `await engine.answerSpeech(layersName, tableName, speechName, waveform, promptIds, maxNew, expectedScores)`.
+    // Answer a prompt with one spoken clip: `waveform` is the recording at 16 kHz (a Float32Array from -1 to 1), and
+    // `promptIds` hold one <|audio|> token per audio row, as the processor makes them. With expected scores, each step's
+    // scores are compared with them. The page must not load or free weights until the promise settles.
+    #[wasm_bindgen(js_name = answerSpeech)]
+    pub fn answer_speech(&self, layers_name: String, table_name: String, speech_name: String, waveform: Vec<f32>, prompt: Vec<u32>, max_new: u32, expected: Vec<f32>) -> Promise {
+        let gpu = Rc::clone(&self.gpu);
+        let state = Rc::clone(&self.state);
+        future_to_promise(async move {
+            let state = state.borrow();
+            let speech = state.get(&speech_name).map_err(to_js)?;
+            // The features of the recording, on the CPU, with the mel filters of the speech file.
+            let filters = f32_from_le_bytes(&speech.read_back(&gpu, MEL_FILTERS).await.map_err(to_js)?);
+            let started = Instant::now();
+            let features = log_mel(&waveform, &filters).map_err(to_js)?;
+            let features_seconds = started.elapsed().as_secs_f64();
+            // The audio rows, on the GPU.
+            let started = Instant::now();
+            let input = SpeechInput::bind(&gpu, speech, frame_count(waveform.len()) as u32, &features).map_err(to_js)?;
+            input.run(&gpu).await.map_err(to_js)?;
+            let speech_seconds = started.elapsed().as_secs_f64();
+            // The language model, with the audio rows in the places of the <|audio|> tokens.
+            let layers = state.get(&layers_name).map_err(to_js)?;
+            let table = TokenTable::<WeightBytes>::Packed(state.get(&table_name).map_err(to_js)?);
+            let generator = Generator::new(&gpu, layers, table, CAPACITY).map_err(to_js)?;
+            let started = Instant::now();
+            let scores = generator.read_prompt_with_audio(&gpu, &prompt, AUDIO_TOKEN, input.rows(), input.tokens()).await.map_err(to_js)?;
+            let prompt_seconds = started.elapsed().as_secs_f64();
+            let mut differences = Vec::new();
+            let (ids, word_seconds) = generator.answer_words(&gpu, prompt.len() as u32, scores, max_new as usize, |step, scores| {
+                // The expected scores of this step, if the page gave enough of them.
+                if let Some(golden) = expected.get(step * scores.len()..(step + 1) * scores.len()) {
+                    differences.push(scores.iter().zip(golden).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max));
+                }
+            }).await.map_err(to_js)?;
+            Ok(JsValue::from(Answer { ids, differences, prompt_seconds, word_seconds, profile: String::new(), features_seconds, speech_seconds }))
         })
     }
 }

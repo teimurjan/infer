@@ -9,9 +9,13 @@
 # speech input: the waveform, the 128-bin features, the downsampler output, the input of each of the 17 encoder layers,
 # the encoder output, the projected audio rows that enter the language model, the prompt ids, the scores of the first answer
 # token, and the greedy text answer.
-# Run it in the model folder on a Mac: `uv run python/dump_speech_golden.py`.
+# With --speech-bits and --text-bits, the model runs with rounded weights first, as the engine files hold them: the 2-D
+# weights of the encoder layers and the projector (export_speech_in.py), and every 2-D weight of the language model
+# (export_weights.py). That set goes to golden/speech_q<speech bits>_q<text bits>.
+# Run it in the model folder on a Mac: `uv run python/dump_speech_golden.py`, or with `--speech-bits 8 --text-bits 4`.
 
-# json writes the manifest. subprocess runs `say`. wave reads the 16-bit recording.
+# argparse reads the weight format. json writes the manifest. subprocess runs `say`. wave reads the 16-bit recording.
+import argparse
 import json
 import subprocess
 import wave
@@ -27,11 +31,14 @@ from safetensors.torch import save_file
 # The official model and processor with their own code.
 from transformers import AutoModelForMultimodalLM, AutoProcessor
 
+# The rounding of the weight format.
+from group_quant import fake_quantize
+
 # The checkpoint and its commit, the same as in dump_text_golden.py.
 MODEL_ID = "LiquidAI/LFM3-Omni-2B"
 REVISION = "c01718a568e53ae936e6b5e1ff5ab2de7d7f388b"
-# The folder of this golden set.
-SET_DIR = Path("golden/speech")
+# The folder of the golden set of the float32 weights.
+FLOAT_SET_DIR = Path("golden/speech")
 # The spoken question, the same words as golden/text.
 QUESTION = "What is the capital of France? Answer in one word."
 # The rate of the encoder input.
@@ -50,24 +57,50 @@ def record_question(path: Path) -> np.ndarray:
     return samples.astype(np.float32) / 32768.0
 
 
+# Read the weight format: float32, or the bits of the speech weights and of the language model.
+def read_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="The golden set of one spoken question to LFM3-Omni-2B.")
+    parser.add_argument("--speech-bits", type=int, choices=(4, 8), help="round the 2-D weights of the encoder layers and the projector")
+    parser.add_argument("--text-bits", type=int, choices=(4, 8), help="round every 2-D weight of the language model")
+    parser.add_argument("--group", type=int, default=32, help="values of a row that share one scale")
+    return parser.parse_args()
+
+
+# Round the 2-D parameters of `module` whose name starts with one of `prefixes` (all of them for an empty tuple).
+def round_weights(module: torch.nn.Module, prefixes: tuple[str, ...], bits: int, group: int) -> int:
+    rounded = [parameter for name, parameter in module.named_parameters() if parameter.dim() == 2 and (not prefixes or name.startswith(prefixes))]
+    for parameter in rounded:
+        parameter.copy_(fake_quantize(parameter, bits, group))
+    return len(rounded)
+
+
 # Save each tensor in its own file, with a manifest, as the other golden sets do.
-def save(records: dict[str, torch.Tensor]) -> None:
+def save(set_dir: Path, records: dict[str, torch.Tensor]) -> None:
     for name, tensor in records.items():
-        save_file({name: tensor.contiguous()}, SET_DIR / f"{name}.safetensors")
+        save_file({name: tensor.contiguous()}, set_dir / f"{name}.safetensors")
     manifest = [{"name": name, "shape": list(tensor.shape), "dtype": str(tensor.dtype).removeprefix("torch.")} for name, tensor in records.items()]
-    (SET_DIR / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"{SET_DIR}: {len(records)} tensors")
+    (set_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"{set_dir}: {len(records)} tensors")
 
 
+arguments = read_arguments()
+rounded = arguments.speech_bits is not None or arguments.text_bits is not None
+if rounded and (arguments.speech_bits is None or arguments.text_bits is None):
+    raise SystemExit("give both --speech-bits and --text-bits")
+set_dir = Path(f"golden/speech_q{arguments.speech_bits}_q{arguments.text_bits}") if rounded else FLOAT_SET_DIR
 # Turn off gradient tracking, because we only run forward.
 torch.set_grad_enabled(False)
-SET_DIR.mkdir(parents=True, exist_ok=True)
-waveform = record_question(SET_DIR / "question.wav")
+set_dir.mkdir(parents=True, exist_ok=True)
+waveform = record_question(set_dir / "question.wav")
 print(f"question: {json.dumps(QUESTION)}, {waveform.shape[0]} samples, {waveform.shape[0] / SAMPLE_RATE:.2f} s")
 
 processor = AutoProcessor.from_pretrained(MODEL_ID, revision=REVISION, trust_remote_code=True)
 model = AutoModelForMultimodalLM.from_pretrained(MODEL_ID, revision=REVISION, dtype=torch.float32, device_map="cpu", trust_remote_code=True).eval()
 encoder = model.model.audio_encoder
+if rounded:
+    speech_count = round_weights(encoder.lfm, (), arguments.speech_bits, arguments.group) + round_weights(model.model.audio_projector, (), arguments.speech_bits, arguments.group)
+    text_count = round_weights(model.model.language_model, (), arguments.text_bits, arguments.group)
+    print(f"rounded {speech_count} speech weights to {arguments.speech_bits} bits and {text_count} language model weights to {arguments.text_bits} bits, one scale per {arguments.group} values")
 # The parameters of each audio input part, for the memory plan.
 for name, part in (("downsampler", encoder.downsample), ("encoder layers", encoder.lfm), ("projector", model.model.audio_projector)):
     print(f"{name}: {sum(parameter.numel() for parameter in part.parameters())} parameters")
@@ -122,4 +155,4 @@ records = {
     "answer_ids": answer.to(torch.int64),
     "next_scores": next_scores,
 }
-save(records)
+save(set_dir, records)

@@ -8,10 +8,13 @@ mod downsampler;
 mod encoder;
 // projector.rs: the audio rows of the language model from the encoder rows.
 mod projector;
+// input.rs: every GPU part of the speech input together, run in timed submits.
+mod input;
 
 pub use downsampler::Downsampler;
 pub use encoder::Encoder;
 pub use projector::Projector;
+pub use input::SpeechInput;
 pub use features::{MEL_BINS, MEL_FILTERS, frame_count, log_mel};
 
 // The token id of <|audio|>, the placeholder of one audio row in the prompt (audio_token_id in config.json).

@@ -10,11 +10,10 @@ mod common;
 use compare::safetensors::read_tensors;
 use common::{model_folder, run_and_compare};
 use engine_core::bytes::f32_from_le_bytes;
-use engine_core::dispatch::encode_runs;
 use engine_core::gpu::Gpu;
 use engine_core::memory::MemoryCategory;
-use engine_core::weights::{WeightFile, WeightSource, load_to_gpu};
-use lfm3_engine::speech::{AUDIO_TOKEN, Downsampler, Encoder, MEL_FILTERS, Projector, frame_count, log_mel};
+use engine_core::weights::{GpuWeights, WeightFile, WeightSource, load_to_gpu};
+use lfm3_engine::speech::{AUDIO_TOKEN, Downsampler, Encoder, MEL_FILTERS, Projector, SpeechInput, frame_count, log_mel};
 use lfm3_engine::{Generator, TokenTable};
 
 // The largest difference we accept in the features. The golden features reach 1.76, and the first run differed by 5.2e-5:
@@ -38,7 +37,12 @@ const MAX_NEW_TOKENS: usize = 16;
 
 // The values and the shape of golden/speech/<name>.safetensors.
 fn speech_golden(name: &str) -> (Vec<f32>, Vec<usize>) {
-    let path = model_folder().join(format!("golden/speech/{name}.safetensors"));
+    set_golden("speech", name)
+}
+
+// The values and the shape of golden/<set>/<name>.safetensors.
+fn set_golden(set: &str, name: &str) -> (Vec<f32>, Vec<usize>) {
+    let path = model_folder().join(format!("golden/{set}/{name}.safetensors"));
     let tensor = read_tensors(&path).unwrap_or_else(|error| panic!("{}: {error}. Run python/dump_speech_golden.py first.", path.display())).remove(0);
     (tensor.values, tensor.shape)
 }
@@ -135,36 +139,50 @@ fn spoken_question_matches_pytorch() {
     pollster::block_on(async {
         let gpu = Gpu::new().await.unwrap_or_else(|error| panic!("{error}"));
         let folder = model_folder().join("weights");
-        // The speech input, from the recording to the audio rows.
-        let speech = WeightFile::open(&folder.join("speech_in.bin")).unwrap_or_else(|error| panic!("{error}"));
-        let speech_gpu = load_to_gpu(&gpu, &folder.join("speech_in.bin")).await.unwrap_or_else(|error| panic!("{error}"));
-        let (waveform, _) = speech_golden("waveform");
-        let filters = f32_from_le_bytes(&speech.read(MEL_FILTERS).unwrap_or_else(|error| panic!("{error}")).bytes);
-        let features = log_mel(&waveform, &filters).unwrap_or_else(|error| panic!("{error}"));
-        let frames = frame_count(waveform.len()) as u32;
-        let input = gpu.storage_buffer_from("features", &features, MemoryCategory::Activations);
-        let downsampler = Downsampler::bind(&gpu, &speech_gpu, frames, &input).unwrap_or_else(|error| panic!("{error}"));
-        let tokens = downsampler.tokens();
-        let encoder = Encoder::bind(&gpu, &speech_gpu, tokens, downsampler.output(), 0..ENCODER_LAYERS, true).unwrap_or_else(|error| panic!("{error}"));
-        let projector = Projector::bind(&gpu, &speech_gpu, tokens, encoder.output()).unwrap_or_else(|error| panic!("{error}"));
-        let dispatches = [downsampler.dispatches(), encoder.dispatches(), projector.dispatches()].concat();
-        gpu.queue.submit([encode_runs(&gpu, &dispatches, 1)]);
-        // The language model in float32, with the audio rows in the prompt.
         let table = WeightFile::open(&folder.join("embed.bin")).unwrap_or_else(|error| panic!("{error}"));
         let layers = load_to_gpu(&gpu, &folder.join("layers.bin")).await.unwrap_or_else(|error| panic!("{error}"));
-        let generator = Generator::new(&gpu, &layers, TokenTable::Float(&table), CAPACITY).unwrap_or_else(|error| panic!("{error}"));
-        let (prompt, _) = speech_golden("prompt_ids");
-        let prompt: Vec<u32> = prompt.iter().map(|&id| id as u32).collect();
-        let scores = generator.read_prompt_with_audio(&gpu, &prompt, AUDIO_TOKEN, projector.output(), tokens).await.unwrap_or_else(|error| panic!("{error}"));
-        let (expected_scores, _) = speech_golden("next_scores");
-        let (largest, biggest) = compare(&scores, &expected_scores);
-        println!("frames: {frames}, audio rows: {tokens}, prompt tokens: {}", prompt.len());
-        println!("next scores: largest difference from PyTorch {largest:e}, largest value {biggest}");
-        let (answer, _) = generator.answer_words(&gpu, prompt.len() as u32, scores, MAX_NEW_TOKENS, |_, _| {}).await.unwrap_or_else(|error| panic!("{error}"));
-        let (expected, _) = speech_golden("answer_ids");
-        let expected: Vec<u32> = expected.iter().map(|&id| id as u32).collect();
-        println!("answer ids: {answer:?}, PyTorch: {expected:?}");
-        assert!(largest <= SCORE_TOLERANCE, "largest score difference {largest:e} is above {SCORE_TOLERANCE:e}");
-        assert_eq!(answer, expected, "the answer must be the PyTorch answer");
+        check_spoken_question(&gpu, "speech_in.bin", &layers, TokenTable::Float(&table), "speech").await;
     });
+}
+
+// The same with the weights of the iPhone: the speech input at 8 bits and the language model at 4 bits, against the
+// golden set of PyTorch with the same rounded weights.
+#[test]
+fn spoken_question_at_low_bits_matches_pytorch() {
+    pollster::block_on(async {
+        let gpu = Gpu::new().await.unwrap_or_else(|error| panic!("{error}"));
+        let folder = model_folder().join("weights");
+        let table = load_to_gpu(&gpu, &folder.join("embed_q4.bin")).await.unwrap_or_else(|error| panic!("{error}"));
+        let layers = load_to_gpu(&gpu, &folder.join("layers_q4.bin")).await.unwrap_or_else(|error| panic!("{error}"));
+        check_spoken_question(&gpu, "speech_in_q8.bin", &layers, TokenTable::<WeightFile>::Packed(&table), "speech_q8_q4").await;
+    });
+}
+
+// The whole spoken question of golden/<set>: the features of its recording, the downsampler, the encoder and the
+// projector of weights/<speech_file>, then the language model with the audio rows in the prompt. The scores of the
+// first answer token and the answer must match the set.
+async fn check_spoken_question(gpu: &Gpu, speech_file: &str, layers: &GpuWeights, table: TokenTable<'_, WeightFile>, set: &str) {
+    let speech = load_to_gpu(gpu, &model_folder().join("weights").join(speech_file)).await.unwrap_or_else(|error| panic!("{error}"));
+    let (waveform, _) = set_golden(set, "waveform");
+    // The mel filters are float32 in every speech file. The test reads them back from the GPU.
+    let filters = f32_from_le_bytes(&speech.read_back(gpu, MEL_FILTERS).await.unwrap_or_else(|error| panic!("{error}")));
+    let features = log_mel(&waveform, &filters).unwrap_or_else(|error| panic!("{error}"));
+    let frames = frame_count(waveform.len()) as u32;
+    let input = SpeechInput::bind(gpu, &speech, frames, &features).unwrap_or_else(|error| panic!("{error}"));
+    input.run(gpu).await.unwrap_or_else(|error| panic!("{error}"));
+    let tokens = input.tokens();
+    let generator = Generator::new(gpu, layers, table, CAPACITY).unwrap_or_else(|error| panic!("{error}"));
+    let (prompt, _) = set_golden(set, "prompt_ids");
+    let prompt: Vec<u32> = prompt.iter().map(|&id| id as u32).collect();
+    let scores = generator.read_prompt_with_audio(gpu, &prompt, AUDIO_TOKEN, input.rows(), tokens).await.unwrap_or_else(|error| panic!("{error}"));
+    let (expected_scores, _) = set_golden(set, "next_scores");
+    let (largest, biggest) = compare(&scores, &expected_scores);
+    println!("{set}: frames: {frames}, audio rows: {tokens}, prompt tokens: {}", prompt.len());
+    println!("{set}: next scores: largest difference from PyTorch {largest:e}, largest value {biggest}");
+    let (answer, _) = generator.answer_words(gpu, prompt.len() as u32, scores, MAX_NEW_TOKENS, |_, _| {}).await.unwrap_or_else(|error| panic!("{error}"));
+    let (expected, _) = set_golden(set, "answer_ids");
+    let expected: Vec<u32> = expected.iter().map(|&id| id as u32).collect();
+    println!("{set}: answer ids: {answer:?}, PyTorch: {expected:?}");
+    assert!(largest <= SCORE_TOLERANCE, "largest score difference {largest:e} is above {SCORE_TOLERANCE:e}");
+    assert_eq!(answer, expected, "the answer must be the PyTorch answer");
 }

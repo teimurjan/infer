@@ -15,3 +15,16 @@ export async function readLoopGolden(set: string): Promise<LoopGolden> {
     }));
     return { prompt: Uint32Array.from(prompt.values), answer: Uint32Array.from(answer.values), scores: scores.values, vocabulary: scores.shape[1] };
 }
+
+// One spoken question of python/dump_speech_golden.py: the recording at 16 kHz, the prompt ids with one <|audio|> token per
+// audio row, the greedy answer ids, and the scores of the first answer token.
+export type SpeechGolden = { waveform: Float32Array; prompt: Uint32Array; answer: Uint32Array; firstScores: Float32Array };
+
+// Read the golden set `set`, for example "speech_q8_q4".
+export async function readSpeechGolden(set: string): Promise<SpeechGolden> {
+    const [waveform, prompt, answer, scores] = await Promise.all(['waveform', 'prompt_ids', 'answer_ids', 'next_scores'].map(async name => {
+        const path = `${set}/${name}.safetensors`;
+        return readTensor(await fetchBytes(urls.golden(path)), path);
+    }));
+    return { waveform: waveform.values, prompt: Uint32Array.from(prompt.values), answer: Uint32Array.from(answer.values), firstScores: scores.values };
+}
