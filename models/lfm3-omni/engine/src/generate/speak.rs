@@ -1,18 +1,17 @@
 // The speech frames of an answer in generation_mode="audio", as Lfm3OmniForConditionalGeneration.generate makes them.
 // The prompt ends with <|audio_start|>. For each frame, the depth decoder reads the last hidden state of the language
 // model and reveals the 12 codebooks in 3 passes of 4, in the order of the frame. Each revealed code is the best score
-// after the repetition penalty of the last 64 frames of its codebook. The sum of the 12 rows of codebook_embedding is
-// the next input of the language model. A frame with the code 2016 ends the speech.
+// after the repetition penalty of the last 64 frames of its codebook. The sum of the 12 rows of codebook_embedding
+// (frame_table.rs) is the next input of the language model. A frame with the code 2016 ends the speech.
 
-// Our GPU connection, the timed submit, our error type, buffers, and the weights.
-use engine_core::bytes::f32_from_le_bytes;
+// Our GPU connection, the timed submit, our error type, and the weights.
 use engine_core::error::EngineError;
 use engine_core::gpu::Gpu;
 use engine_core::submit::submit_within_limit;
 use engine_core::weights::WeightSource;
 
-// The generator, its input rows, and the depth decoder.
-use super::{Generator, PromptInput};
+// The generator, its input rows, the table of the next input, and the depth decoder.
+use super::{FrameTable, Generator, PromptInput};
 use crate::speech::{CODES, DepthDecoder};
 
 // The code of the end frame (audio_eos_code in config.json).
@@ -21,8 +20,6 @@ pub const AUDIO_EOS: u32 = 2016;
 const PASS_CODEBOOKS: usize = 4;
 // Frames of the repetition history of each codebook (audio_repetition_window of generation_config.json).
 const REPETITION_WINDOW: usize = 64;
-// The name of the table of the next input, [12 x 2017][2048], in weights/speech_out.bin.
-const FRAME_TABLE: &str = "codebook_embedding.weight";
 
 // The frames of a spoken answer.
 pub struct Speech {
@@ -34,12 +31,14 @@ pub struct Speech {
 
 impl<'a, S: WeightSource> Generator<'a, S> {
     // Speak the answer to `prompt` (which ends with <|audio_start|>), with up to `max_frames` frames. `depth` must be bound
-    // to `last_hidden()`. `frame_table` holds the codebook embedding in float32 on the CPU. `order_of(frame)` gives the
-    // order of the 12 codebooks of a frame. `on_frame(frame, hidden)` sees the hidden state that each frame starts from.
-    pub async fn speak(&self, gpu: &Gpu, prompt: &[u32], depth: &DepthDecoder, frame_table: &impl WeightSource, repetition_penalty: f32, max_frames: usize, mut order_of: impl FnMut(usize) -> [u32; 12], mut on_frame: impl FnMut(usize, &[f32])) -> Result<Speech, EngineError> {
+    // to `last_hidden()`. `frame_table` holds the codebook embedding. `order_of(frame)` gives the order of the 12 codebooks
+    // of a frame. `on_frame(frame, hidden)` sees the hidden state that each frame starts from.
+    pub async fn speak<T: WeightSource>(&self, gpu: &Gpu, prompt: &[u32], depth: &DepthDecoder, frame_table: FrameTable<'_, T>, repetition_penalty: f32, max_frames: usize, mut order_of: impl FnMut(usize) -> [u32; 12], mut on_frame: impl FnMut(usize, &[f32])) -> Result<Speech, EngineError> {
         self.read_prompt(gpu, prompt).await?;
         let word = self.bind(gpu, 1)?;
-        let row = gpu.empty_storage_buffer("frame row", self.output.width() as usize);
+        let width = self.output.width();
+        let row = gpu.empty_storage_buffer("frame row", width as usize);
+        let frame_rows = frame_table.bind_rows(gpu, width, &row)?;
         let mut frames: Vec<[u32; 12]> = Vec::new();
         for frame in 0..max_frames {
             on_frame(frame, &gpu.read_f32(&self.last_hidden).await?);
@@ -51,7 +50,7 @@ impl<'a, S: WeightSource> Generator<'a, S> {
             }
             frames.push(codes);
             // The next input: the sum of the rows of the 12 codes, at the position after the prompt and the earlier frames.
-            gpu.write_f32(&row, &frame_row(frame_table, &codes)?);
+            frame_rows.write(gpu, &codes, &row).await?;
             word.run(gpu, &self.memory, PromptInput::Rows { rows: &row, count: 1, first: 0 }, (prompt.len() + frame) as u32).await?;
             self.keep_last_hidden(gpu, &word);
         }
@@ -99,20 +98,6 @@ fn penalize(scores: &mut [f32], history: impl Iterator<Item = u32>, penalty: f32
 fn best(scores: &[f32]) -> u32 {
     let (index, _) = scores.iter().enumerate().fold((0, f32::MIN), |best, (index, &score)| if score > best.1 { (index, score) } else { best });
     index as u32
-}
-
-// The next input of the language model: the sum of the rows of the 12 codes, codebook i at rows i x 2017 to i x 2017 + 2016.
-fn frame_row(table: &impl WeightSource, codes: &[u32; 12]) -> Result<Vec<f32>, EngineError> {
-    let mut sum: Vec<f32> = Vec::new();
-    for (codebook, &code) in codes.iter().enumerate() {
-        let row = f32_from_le_bytes(&table.read_row(FRAME_TABLE, codebook * CODES as usize + code as usize)?);
-        if sum.is_empty() {
-            sum = row;
-        } else {
-            sum.iter_mut().zip(row).for_each(|(total, value)| *total += value);
-        }
-    }
-    Ok(sum)
 }
 
 // Tests run with `cargo test`.

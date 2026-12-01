@@ -16,7 +16,7 @@ use engine_core::gpu::Gpu;
 use engine_core::memory::MemoryCategory;
 use engine_core::weights::{GpuWeights, WeightFile, load_to_gpu};
 use lfm3_engine::speech::{CODEBOOKS, CODES, CodecDecoder, DepthDecoder, decode_frames};
-use lfm3_engine::{Generator, TokenTable};
+use lfm3_engine::{FrameTable, Generator, TokenTable};
 
 // The largest score difference we accept in a pass of the depth decoder.
 const TOLERANCE: f32 = 1e-3;
@@ -126,8 +126,10 @@ async fn check_spoken_answer(gpu: &Gpu, speech_file: &str, layers: &GpuWeights, 
     let golden = |name: &str| set_golden(set, name);
     let folder = model_folder().join("weights");
     let speech = load_to_gpu(gpu, &folder.join(speech_file)).await.unwrap_or_else(|error| panic!("{error}. Run python/export_speech_out.py first."));
-    // The codebook embedding stays float32 in every format, so the CPU reads its rows from the same file.
-    let frame_table = WeightFile::open(&folder.join(speech_file)).unwrap_or_else(|error| panic!("{error}"));
+    // The packed codebook embedding goes with the packed token table, as on the phone. The float32 one is read on the CPU.
+    let packed = matches!(table, TokenTable::Packed(_));
+    let frame_file = (!packed).then(|| WeightFile::open(&folder.join(speech_file)).unwrap_or_else(|error| panic!("{error}")));
+    let frame_table = frame_file.as_ref().map_or(FrameTable::Packed(&speech), FrameTable::Float);
     let generator = Generator::new(gpu, layers, table, CAPACITY).unwrap_or_else(|error| panic!("{error}"));
     let depth = DepthDecoder::bind(gpu, &speech, generator.last_hidden()).unwrap_or_else(|error| panic!("{error}"));
     // The prompt and the <|audio_start|> that generate appends: the first answer id.
@@ -141,7 +143,7 @@ async fn check_spoken_answer(gpu: &Gpu, speech_file: &str, layers: &GpuWeights, 
     let mut hidden_differences = Vec::new();
     // The golden orders end with the end frame. A frame past them takes the order 0 to 11.
     let started = std::time::Instant::now();
-    let speech_answer = generator.speak(gpu, &prompt, &depth, &frame_table, REPETITION_PENALTY, MAX_FRAMES, |frame| {
+    let speech_answer = generator.speak(gpu, &prompt, &depth, frame_table, REPETITION_PENALTY, MAX_FRAMES, |frame| {
         std::array::from_fn(|index| orders.get(frame * slots + index).map_or(index as u32, |&order| order as u32))
     }, |frame, actual| {
         // A frame past the golden frames has no hidden state to compare. The checks of the frames below report it.

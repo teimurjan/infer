@@ -15,7 +15,7 @@
 # The codec loads in bfloat16 (its config.json), so the script turns it to float32 first, as the engine runs it, and keeps
 # two steps of its decoder: the rows after from_quantizer, and the output of its LFM3 model.
 # With --speech-bits and --text-bits, the model runs with rounded weights first, as the engine files hold them: the matrices
-# of the depth decoder and the codec decoder (export_speech_out.py), and every 2-D weight of the language model
+# of the depth decoder and the codec decoder and the codebook embedding (export_speech_out.py), and every 2-D weight of the language model
 # (export_weights.py). That set goes to golden/speech_out_q<speech bits>_q<text bits>.
 # Run it in the model folder: `uv run python/dump_speech_out_golden.py`, or with `--speech-bits 8 --text-bits 4`.
 
@@ -109,6 +109,7 @@ if rounded:
     # The names that export_speech_out.py writes: "depth." and "codec." before the module names.
     speech_count = round_weights(depth, lambda name, shape: is_packed("depth." + name, shape, group), arguments.speech_bits, group)
     speech_count += round_weights(codec, lambda name, shape: name.startswith(CODEC_DECODER) and is_packed("codec." + name, shape, group), arguments.speech_bits, group)
+    speech_count += round_weights(model.model.codebook_embedding, lambda name, shape: is_packed("codebook_embedding." + name, shape, group), arguments.speech_bits, group)
     text_count = round_weights(model.model.language_model, lambda name, shape: len(shape) == 2, arguments.text_bits, group)
     print(f"rounded {speech_count} speech output weights to {arguments.speech_bits} bits and {text_count} language model weights to {arguments.text_bits} bits, one scale per {group} values")
 print(f"depth decoder: {sum(parameter.numel() for parameter in depth.parameters())} parameters; codebook embedding: {model.model.codebook_embedding.weight.numel()}; codec: {sum(parameter.numel() for parameter in codec.parameters())}")

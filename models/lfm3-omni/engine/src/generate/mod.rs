@@ -225,6 +225,9 @@ fn audio_span(prompt: &[u32], audio_token: u32, audio_rows: u32) -> Result<u32, 
 
 // speak.rs: the speech frames of an answer, with the depth decoder.
 mod speak;
+// frame_table.rs: the next input after a speech frame, from the float32 or the packed codebook embedding.
+mod frame_table;
+pub use frame_table::FrameTable;
 
 pub use speak::{AUDIO_EOS, Speech};
 

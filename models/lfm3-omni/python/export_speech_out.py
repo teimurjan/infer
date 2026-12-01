@@ -11,8 +11,9 @@
 # linear kernel of the engine computes 4 outputs at once, so its weight and bias get 2 rows of zeros, to 1284. The 12 code tables of the depth decoder (depth_embeddings.<i>.embedding, [2017][1024] each) become one tensor
 # depth.code_tables [12][2017][1024], and their 12 norms one tensor depth.code_norms [12][1024], so that one kernel
 # reaches every codebook through one binding. The other names keep their place after "depth.".
-# With --bits, the matrices of the linear layers (speech_out_format.py) are packed as group_quant.py rounds them, into
-# weights/speech_out_q<bits>. The tables, the norms, the convolution taps and the biases stay float32.
+# With --bits, the matrices of the linear layers and the codebook embedding (speech_out_format.py) are packed as
+# group_quant.py rounds them, into weights/speech_out_q<bits>. The code tables, the norms, the convolution taps and the
+# biases stay float32.
 # Run it in the model folder: `uv run python/export_speech_out.py`, or `uv run python/export_speech_out.py --bits 8`.
 
 # argparse reads the weight format. Path builds file paths.
@@ -94,5 +95,5 @@ codec_source = hf_hub_download(MODEL_ID, CODEC_FILE, revision=REVISION)
 Path("weights").mkdir(exist_ok=True)
 with safe_open(source, framework="pt") as reader, safe_open(codec_source, framework="pt") as codec_reader:
     size = write_weight_file(Path("weights") / stem, (item for part in (tensors(reader, form), codec_tensors(codec_reader, form)) for item in part))
-description = "float32" if form is None else f"the matrices of the linear layers at {arguments.bits} bits, one scale per {arguments.group} values"
+description = "float32" if form is None else f"the matrices and the codebook embedding at {arguments.bits} bits, one scale per {arguments.group} values"
 print(f"{stem}: {size} bytes, {description}")

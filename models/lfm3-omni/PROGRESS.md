@@ -1476,3 +1476,51 @@ Memory of the phone files, by file size: `layers_q4` 826.3 MB, `embed_q4` 147.5 
 
 Next step: the two tables at 8 bits, with the sum of the 12 rows of `codebook_embedding` on the GPU, so that the CPU does not hold 198.3 MB.
 
+## 2026-12-01: The next input of a frame on the GPU
+
+Step: the codebook embedding (`codebook_embedding.weight`, [24204][2048]) is packed at 8 bits, and a GPU kernel adds the 12 rows of a frame. Before, the CPU read the float32 table (198.3 MB) from the file. On the phone, that table would sit in the same memory budget as the GPU.
+
+Files changed:
+
+- `engine/src/kernels/frame_row.wgsl` and `frame_row.rs` (new): each invocation adds one column of the 12 packed rows, in codebook order, with the scales of `python/group_quant.py`.
+- `engine/src/generate/frame_table.rs` (new): `FrameTable::Float` (the CPU adds the rows from the file) and `FrameTable::Packed` (the GPU adds them), as `TokenTable` does. The float32 table cannot use the kernel: one binding may hold 134217728 bytes, and the table is 198279168 bytes (`wgpu error: Buffer binding 2 range 198279168 exceeds max_*_buffer_binding_size limit 134217728` in the first try).
+- `engine/src/generate/speak.rs`: `speak` takes a `FrameTable`, and the frame sum is its own submit after the depth decoder.
+- `python/speech_out_format.py`, `export_speech_out.py`, `dump_speech_out_golden.py`: the codebook embedding is packed and rounded too.
+- `engine/tests/speech_out.rs`: the low-bit test uses the packed table.
+
+`uv run python/export_speech_out.py --bits 8`, in the model folder: `speech_out_q8: 253508352 bytes, the matrices and the codebook embedding at 8 bits, one scale per 32 values`, 77 packed tensors.
+
+`uv run python/dump_speech_out_golden.py --speech-bits 8 --text-bits 4`: `rounded 77 speech output weights to 8 bits and 154 language model weights to 4 bits`, then the same frames, codes and waveform lines as the last entry (32 frames, 2.56 s).
+
+`cargo test --release --test speech_out spoken -- --nocapture --test-threads=1`, in `engine/`. Device: Mac native.
+
+```
+test spoken_answer_at_low_bits_matches_pytorch ... prompt tokens: 35, frames: 32 (PyTorch 32), ended: true
+hidden state of each frame: largest difference from PyTorch 1.1563301e-5 over 33 frames
+frames with the same 12 codes as PyTorch: 32 of 32
+waveform: 61440 samples (PyTorch 61440), largest difference from PyTorch 1.8924475e-6
+on this machine: prompt and frames 2761 ms (86.3 ms per frame), codec 68 ms, for 2.56 s of speech
+ok
+test spoken_answer_matches_pytorch ... prompt tokens: 35, frames: 30 (PyTorch 30), ended: true
+hidden state of each frame: largest difference from PyTorch 1.0967255e-5 over 31 frames
+frames with the same 12 codes as PyTorch: 30 of 30
+waveform: 57600 samples (PyTorch 57600), largest difference from PyTorch 2.3245811e-6
+on this machine: prompt and frames 6434 ms (214.5 ms per frame), codec 53 ms, for 2.40 s of speech
+ok
+```
+
+Deliberate-bug checks:
+
+1. The kernel always takes the low scale of a scale word: `largest difference from PyTorch 3.3404324e0`, `1 of 32` frames, test failed.
+2. The low-bit test with the float32 table on the CPU: `largest difference from PyTorch 1.3473877e-1`, `31 of 32` frames, test failed. So the golden set holds the rounded table. The largest difference of the right run is the same as in the last entry, because it is at the first frame, before any frame row.
+
+Both bugs were then removed (`cmp` with the saved copies).
+
+`cargo test --release -- --test-threads=1`, in `engine/`: `passed 21 failed 0 ignored 1`. Clippy prints the same 10 warning lines as before the step.
+
+On the Mac, a low-bit frame took 86.3 ms in this run, and 77.7 ms in the last entry. The frame sum adds one submit per frame. One run of the Mac times is not a stable number.
+
+Memory of the phone files, by file size: `layers_q4` 826.3 MB, `embed_q4` 147.5 MB, `speech_in_q8` 132.4 MB and `speech_out_q8` 253.5 MB, 1359.7 MB in all. The code tables of the depth decoder (99.1 MB) are still float32. Not measured on the iPhone.
+
+Next step: the code tables at 8 bits. Two kernels read them: `slot_inputs` (one row per codebook) and `slot_scores` (all 2017 rows of each codebook, like a linear layer).
+

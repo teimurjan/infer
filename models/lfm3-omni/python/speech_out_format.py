@@ -4,12 +4,13 @@
 
 # The start of the names of the decoder half of the codec, in its own checkpoint.
 CODEC_DECODER = ("quantizer.project_out.", "from_quantizer.", "decoder.")
-# Tables whose rows are read one by one, not multiplied: they stay float32. The 12 code tables of the depth decoder are
+# Tables that stay float32: the norms of the code tables, and the 12 code tables of the depth decoder, which are
 # "depth_embeddings.<i>.embedding.weight" in the checkpoint and "depth.code_tables" (3-D) in the file.
-TABLES = ("depth.code_norms", "codebook_embedding.weight")
+# codebook_embedding.weight is packed: frame_row.wgsl adds its packed rows on the GPU.
+TABLES = ("depth.code_norms",)
 
 
-# True if the weight `name` of shape `shape` is packed: a 2-D matrix of a linear layer whose rows split into whole groups.
+# True if the weight `name` of shape `shape` is packed: a 2-D matrix whose rows split into whole groups, not in TABLES.
 # quantizer.project_out has 48 inputs, which is not a multiple of 32, so it stays float32 (it holds only 12288 values).
 def is_packed(name: str, shape: list[int], group: int) -> bool:
     is_table = name in TABLES or ".depth_embeddings." in name

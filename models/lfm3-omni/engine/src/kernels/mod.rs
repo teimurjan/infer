@@ -16,6 +16,8 @@ mod attention;
 mod copy_rows;
 // token_rows.rs: the rows of the packed token table for the token ids of a run.
 mod token_rows;
+// frame_row.rs: the sum of the codebook_embedding rows of a speech frame, the next input of the language model.
+mod frame_row;
 // stride_conv.rs: the 3 x 3 convolutions with stride 2 of the speech downsampler.
 mod stride_conv;
 // silu.rs: SiLU in place.
@@ -40,6 +42,7 @@ pub use rope::{RopeShape, RopeTables, bind_rope};
 pub use short_conv::{ConvBuffers, ConvShape, bind_short_conv};
 pub use swiglu::bind_swiglu;
 pub use token_rows::{PackedTable, bind_token_rows};
+pub use frame_row::bind_frame_row;
 pub use stride_conv::{StrideConvShape, bind_stride_conv};
 pub use silu::bind_silu;
 pub use transpose::bind_transpose;
