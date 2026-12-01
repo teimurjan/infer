@@ -1793,5 +1793,21 @@ random-speech: prompt: 1669.1 ms; frames: 8077.9 ms, 244.8 ms per frame (real ti
 random-speech: PASSED: 32 frames, ended, 245 ms per frame; tap play to listen
 ```
 
-The WASM memory after the tokenizer is 35.7 MB, and it does not shrink after `tokenizer.free()`. The GPU peak, 1428.0 MB, is 15.9 MB above the run of the shorter golden sentence. The `random-speech` frames took 244.8 ms here, against 78.1 ms in Mac Chrome earlier the same day, with the same code path, at a high load of the Mac (load average 17 to 25 during this session). Not listened to yet. Not run on the iPhone.
+The WASM memory after the tokenizer is 35.7 MB, and it does not shrink after `tokenizer.free()`. The GPU peak, 1428.0 MB, is 15.9 MB above the run of the shorter golden sentence. The `random-speech` frames took 244.8 ms here, against 78.1 ms in Mac Chrome earlier the same day, with the same code path, at a high load of the Mac (load average 17 to 25 during this session).
+
+On the iPhone, opened by hand. Device: iPhone 16 Pro Max, iOS 27.2.1, Safari, on `bun run serve:lan`.
+
+```
+typed-speech: tokenizer: loaded in 340 ms; WASM memory 35651584 bytes
+typed-speech: golden sentence: 35 ids; same as PyTorch: true
+typed-speech: new sentence "Hello! This voice runs on the phone, in Safari.": 41 ids
+typed-speech: cache: off, OPFS did not open (UnknownError: The operation failed for an unknown transient reason (e.g. out of memory).); the weights come from the network
+typed-speech: layers_q4: from network, 826319872 bytes in 24.86 s, 33.2 MB/s
+typed-speech: frames: 54, ended: true; waveform: 103680 samples, 4.32 s, finite: true
+typed-speech: prompt: 1169.0 ms; frames: 4086.0 ms, 74.3 ms per frame (real time: 80 ms); codec: 188.0 ms; longest submit 48.0 ms
+typed-speech: GPU: peak 1427963332 bytes, live 1154485648 bytes
+typed-speech: PASSED: same prompt as PyTorch, 54 frames, ended; tap play to listen
+```
+
+Listened to by the user on 2026-12-01: "sounds good". On the iPhone the tokenizer loads in 340 ms, and a frame takes 74.3 ms, under the 80 ms of real time. The 4.32 s of speech took 1169 + 4086 + 188 = 5443 ms from the prompt to the waveform, because the page plays the waveform only after the last frame. Real-time playback needs the frames to be played while the next ones are made.
 
