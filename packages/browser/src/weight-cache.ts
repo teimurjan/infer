@@ -6,13 +6,20 @@ export const ignoreNotFound = (error: unknown): void => {
     if (!(error instanceof DOMException && error.name === 'NotFoundError')) throw error;
 };
 
-// The cache folder `name`, or null if this browser cannot write OPFS files from a page.
-export async function openCache(name: string): Promise<FileSystemDirectoryHandle | null> {
+// The cache folder `name`, or null if this browser cannot write OPFS files from a page. The cache is optional: if OPFS
+// fails to open, for example in a private tab of Safari (UnknownError), `onError` gets the error and the page loads from
+// the network.
+export async function openCache(name: string, onError: (error: unknown) => void = () => {}): Promise<FileSystemDirectoryHandle | null> {
     if (!navigator.storage?.getDirectory) return null;
     // Safari before 26 had OPFS, but no createWritable on the main thread.
     if (!('createWritable' in FileSystemFileHandle.prototype)) return null;
-    const root = await navigator.storage.getDirectory();
-    return root.getDirectoryHandle(name, { create: true });
+    try {
+        const root = await navigator.storage.getDirectory();
+        return await root.getDirectoryHandle(name, { create: true });
+    } catch (error) {
+        onError(error);
+        return null;
+    }
 }
 
 // Delete the whole cache folder `name`.

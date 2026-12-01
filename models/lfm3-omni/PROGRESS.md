@@ -1679,5 +1679,21 @@ random-speech: GPU: peak 1412070700 bytes, live 1154485648 bytes; WASM memory 41
 PASSED: 32 frames, ended, 72 ms per frame; tap play to listen
 ```
 
-The harness ends its Safari session when the test is done, so the player of a harness run cannot be played on the phone. To listen, the page must be opened by hand on `bun run serve:lan`. Not listened to yet.
+The harness ends its Safari session when the test is done, so the player of a harness run cannot be played on the phone. To listen, the page must be opened by hand on `bun run serve:lan`.
+
+The page opened by hand in Safari on the iPhone failed three times at once: `random-speech: FAILED: The operation failed for an unknown transient reason (e.g. out of memory).`, with no cache line. That text is the message of Safari's `UnknownError`, which `navigator.storage.getDirectory()` gives when the tab cannot open OPFS. The harness session could open OPFS. Fix: `openCache` of `packages/browser/src/weight-cache.ts` now catches a failed open and gives null, with the error to an `onError` callback; `client/tests/load.ts` prints the reason. The cache is optional, so the weights then come from the network. `random-speech` also prints `GPU: open` after the session opens, to tell a GPU failure from a cache failure.
+
+The run after the fix, opened by hand. Device: iPhone 16 Pro Max, iOS 27.2.1, Safari, on `bun run serve:lan`.
+
+```
+random-speech: GPU: open
+random-speech: cache: off, OPFS did not open (UnknownError: The operation failed for an unknown transient reason (e.g. out of memory).); the weights come from the network
+random-speech: layers_q4: from network, 826319872 bytes in 95.56 s, 8.6 MB/s
+random-speech: frames: 34 (PyTorch with its orders: 34), ended: true
+random-speech: waveform: 65280 samples, 2.72 s; finite: true; largest value 0.4824
+random-speech: prompt: 1092.0 ms; frames: 2758.0 ms, 78.8 ms per frame (real time: 80 ms); codec: 150.0 ms; longest submit 71.0 ms
+random-speech: PASSED: 34 frames, ended, 79 ms per frame; tap play to listen
+```
+
+Listened to by the user on the iPhone on 2026-12-01: "the final audio is correct". Why OPFS did not open in that tab is not known (a private tab is one known cause; not checked).
 

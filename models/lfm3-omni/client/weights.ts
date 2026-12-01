@@ -17,8 +17,8 @@ export const SPEECH_OUT_FILE = 'speech_out_q8';
 // The cache folder of LFM3-Omni, apart from the folder of SD-Turbo.
 const CACHE_FOLDER = 'lfm3-omni';
 
-// The cache folder, or null if this browser cannot write OPFS files from a page.
-export const openCache = (): Promise<FileSystemDirectoryHandle | null> => openFolder(CACHE_FOLDER);
+// The cache folder, or null if this browser cannot write OPFS files from a page. `onError` gets the error of a failed open.
+export const openCache = (onError?: (error: unknown) => void): Promise<FileSystemDirectoryHandle | null> => openFolder(CACHE_FOLDER, onError);
 
 // Delete the LFM3-Omni weights of the cache.
 export const clearCache = (): Promise<void> => clearFolder(CACHE_FOLDER);

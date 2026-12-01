@@ -22,6 +22,7 @@ export const randomSpeechTest: TestCase = {
     description: `Streams ${LAYERS_FILE}, ${TABLE_FILE} and ${SPEECH_OUT_FILE}, and speaks the sentence of golden/${GOLDEN_SET} with random codebook orders, to listen to.`,
     async run({ say, metric, show }) {
         const { engine, wasmMemory } = await session();
+        say('GPU: open');
         try {
             await loadModel(engine, say, [SPEECH_OUT_FILE]);
             const golden = await readSpokenGolden(GOLDEN_SET);

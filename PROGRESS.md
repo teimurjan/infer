@@ -854,3 +854,7 @@ Files changed: `packages/engine-core/src/weights/gpu_weights.rs`. `GpuWeights::b
 
 Files changed: `packages/browser/src/test-suite.ts`, `apps/site/src/dev/runner.ts` and `apps/site/src/shell/site.css`. `TestContext.show(element)` puts an element under the test on the developer page, for example an audio player. The next run of the test removes it. The Mac gets no copy. The SD-Turbo tests do not call it. The full entry is "2026-12-01: Random codebook orders and a player" in `models/lfm3-omni/PROGRESS.md`.
 
+## 2026-12-01: A failed OPFS open turns the cache off
+
+Files changed: `packages/browser/src/weight-cache.ts`. `openCache(name, onError)` catches a failed `navigator.storage.getDirectory()` or folder open, gives null, and passes the error to `onError`. In a Safari tab on the iPhone, OPFS failed with `UnknownError: The operation failed for an unknown transient reason (e.g. out of memory).`, and every LFM3 test failed before its first weight. Now the weights come from the network. SD-Turbo calls it without `onError`, so its pages also go on without the cache. The full entry is "2026-12-01: Random codebook orders and a player" in `models/lfm3-omni/PROGRESS.md`.
+

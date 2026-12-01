@@ -9,8 +9,9 @@ export const MB = 1e6;
 
 // Load the layers, the token table and the `extra` files into `engine`, from the cache or the network.
 export async function loadModel(engine: Engine, say: TestContext['say'], extra: readonly string[] = []): Promise<void> {
-    const folder = await openCache();
-    say(folder ? 'cache: OPFS folder lfm3-omni/' : 'cache: off, this browser cannot write OPFS files from a page');
+    let failure = '';
+    const folder = await openCache(error => { failure = error instanceof Error ? `${error.name}: ${error.message}` : String(error); });
+    say(folder ? 'cache: OPFS folder lfm3-omni/' : `cache: off, ${failure ? `OPFS did not open (${failure})` : 'this browser cannot write OPFS files from a page'}; the weights come from the network`);
     for (const name of [LAYERS_FILE, TABLE_FILE, ...extra]) {
         const result = await loadWeights(engine, folder, name, () => {});
         say(result.line);
