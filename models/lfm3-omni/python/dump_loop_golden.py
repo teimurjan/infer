@@ -8,9 +8,12 @@
 # The prompt is longer than 256 tokens, so the sliding attention layers must drop their oldest keys.
 # It saves the prompt ids, the greedy answer, and the scores of every step: step 0 comes from the prompt,
 # step i from answer token i - 1. The official generate must give the same answer, or the script stops.
-# Run it in the model folder: `uv run python/dump_loop_golden.py`.
+# With --bits, every 2-D weight of the 24 layers is rounded first, as export_weights.py packs it, and the set goes to
+# golden/loop_q<bits>. The token table stays float32.
+# Run it in the model folder: `uv run python/dump_loop_golden.py`, or `uv run python/dump_loop_golden.py --bits 4 --group 32`.
 
-# json writes the manifest.
+# argparse reads the weight format. json writes the manifest.
+import argparse
 import json
 # Path builds file paths and creates folders.
 from pathlib import Path
@@ -22,11 +25,14 @@ from safetensors.torch import save_file
 # The official model with its own code, its token cache, and the tokenizer.
 from transformers import AutoModelForMultimodalLM, AutoTokenizer, DynamicCache
 
+# The rounding of the weight format.
+from group_quant import fake_quantize
+
 # The checkpoint and its commit, the same as in dump_text_golden.py.
 MODEL_ID = "LiquidAI/LFM3-Omni-2B"
 REVISION = "c01718a568e53ae936e6b5e1ff5ab2de7d7f388b"
-# The folder of this golden set.
-SET_DIR = Path("golden/loop")
+# The folder of the golden set of the float32 weights.
+FLOAT_SET_DIR = Path("golden/loop")
 # The two tokens that end an answer (eos_token_id in generation_config.json): <|im_end|> and <|text_end|>.
 STOP_IDS = {124900, 125014}
 # The longest answer, in tokens.
@@ -54,21 +60,37 @@ CHAT = [
 ]
 
 
+# Read the weight format: float32, or the bits and the group of the packed layers.
+def read_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="The golden set of a word-by-word answer of LFM3-Omni-2B.")
+    parser.add_argument("--bits", type=int, choices=(4, 8), help="round every 2-D weight of the layers to this many bits")
+    parser.add_argument("--group", type=int, default=32, help="values of a row that share one scale, with --bits")
+    return parser.parse_args()
+
+
 # Save each tensor in its own file, with a manifest, as the other golden sets do.
-def save(records: dict[str, torch.Tensor]) -> None:
-    SET_DIR.mkdir(parents=True, exist_ok=True)
+def save(set_dir: Path, records: dict[str, torch.Tensor]) -> None:
+    set_dir.mkdir(parents=True, exist_ok=True)
     for name, tensor in records.items():
-        save_file({name: tensor.contiguous()}, SET_DIR / f"{name}.safetensors")
+        save_file({name: tensor.contiguous()}, set_dir / f"{name}.safetensors")
     manifest = [{"name": name, "shape": list(tensor.shape), "dtype": str(tensor.dtype).removeprefix("torch.")} for name, tensor in records.items()]
-    (SET_DIR / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"{SET_DIR}: {len(records)} tensors")
+    (set_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"{set_dir}: {len(records)} tensors")
 
 
+arguments = read_arguments()
+set_dir = FLOAT_SET_DIR if arguments.bits is None else Path(f"golden/loop_q{arguments.bits}")
 # Turn off gradient tracking, because we only run forward.
 torch.set_grad_enabled(False)
 tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, revision=REVISION)
 model = AutoModelForMultimodalLM.from_pretrained(MODEL_ID, revision=REVISION, dtype=torch.float32, device_map="cpu", trust_remote_code=True).eval()
 language_model = model.model.language_model
+# Round the 2-D weights of the layers as export_weights.py packs them. The token table, which is also the output layer, stays.
+if arguments.bits is not None:
+    rounded = [(name, parameter) for name, parameter in language_model.named_parameters() if name.startswith("layers.") and parameter.dim() == 2]
+    for name, parameter in rounded:
+        parameter.copy_(fake_quantize(parameter, arguments.bits, arguments.group))
+    print(f"rounded {len(rounded)} weights of the layers to {arguments.bits} bits, one scale per {arguments.group} values")
 
 # The prompt ids.
 prompt = tokenizer.apply_chat_template(CHAT, tokenize=False, add_generation_prompt=True)
@@ -101,4 +123,4 @@ print(f"official generate gives the same tokens: {official == answer}")
 if official != answer:
     raise SystemExit(f"the official generate gave {official}")
 
-save({"prompt_ids": ids[0].to(torch.int64), "answer_ids": torch.tensor(answer, dtype=torch.int64), "step_scores": torch.stack(step_scores)})
+save(set_dir, {"prompt_ids": ids[0].to(torch.int64), "answer_ids": torch.tensor(answer, dtype=torch.int64), "step_scores": torch.stack(step_scores)})

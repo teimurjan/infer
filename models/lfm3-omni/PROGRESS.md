@@ -495,3 +495,63 @@ Deliberate-bug check: every group reads the scale of group 0 (`let index = colum
 `cargo test --release -- --test-threads=1`: engine-core 27 passed in 2 test files, LFM3 6 passed in 7 files, SD-Turbo 36 passed in 15 files, 0 failed. `bun run build`: exit code 0 for every workspace. `strings models/sd-turbo/engine/pkg/engine_bg.wasm` shows `fn column_scale` and `fn group_scale`, so the WASM engine holds both kernels.
 
 Not measured on the iPhone: the SD-Turbo kernel source is the same as in the run of 227.02 s, so its speed is expected to be the same. A rest and `bun run phone sd-turbo:make-20 --timeout 25` can show it. Next step: export the whole language model at 4 bits with one scale per 32 values.
+
+## 2026-12-01: The word-by-word loop with 4-bit layers
+
+The user asked for the next step: the whole language model at 4 bits with one scale per 32 values. This step packs the 24 layers. The token table, which is also the output layer, stays float32, because the engine reads its rows on the CPU and scores it in float32 chunks. Packing it is the next step.
+
+The engine needed no change. Every 2-D weight of the layers goes through `bind_linear`, and the engine-core loader gives a packed matrix with its scale groups to `linear_grouped.wgsl`.
+
+Files changed:
+
+- `python/export_weights.py`: `--bits` and `--group`. With them, every 2-D weight is rounded and packed by `group_quant.py` into "<name>" (int4 words) and "<name>_scale" (float16, [out, groups]). The rest stays float32.
+- `python/dump_loop_golden.py`: `--bits` and `--group`. With them, every 2-D weight of the layers is rounded with `fake_quantize` before the run, and the set goes to `golden/loop_q<bits>`. The token table stays float32, as in the weight file.
+- `engine/tests/generate.rs`: two tests, the float32 layers against `golden/loop`, and the 4-bit layers against `golden/loop_q4`. Each prints the mean time between the scores of two steps after the prompt: one word, with its 128000 scores read back to the CPU.
+
+Commands and outputs.
+
+`uv run python/export_weights.py layer0 layers.0.` with the changed script: the same bytes as before (`cmp` of the .bin and .json files).
+
+`uv run python/export_weights.py layers_q4 layers. --bits 4 --group 32`, in the model folder. Device: Mac Python. It took 11.3 s (`time`).
+
+```
+layers_q4: 284 weights, 826319872 bytes, 2-D weights at 4 bits, one scale per 32 values
+```
+
+The float32 file `layers.bin` has 5,866,621,952 bytes, so the 4-bit file is 14.1% of it.
+
+`uv run python/dump_loop_golden.py --bits 4 --group 32`, in the model folder. Device: Mac Python. It took 3 min 9.7 s (`time`).
+
+```
+rounded 153 weights of the layers to 4 bits, one scale per 32 values
+prompt tokens: 353
+answer ids (30): [41, 5373, 20, 6373, 7359, 6101, 12820, 708, 19317, 1428, 278, 25405, 309, 7315, 296, 278, 14725, 551, 4538, 310, 835, 20, 9423, 708, 3620, 44439, 310, 1204, 22, 124900]
+answer: "A slow, cool rise gives bread more flavor because the yeast and bacteria in the flour have longer to work, allowing more complex flavors to develop.<|im_end|>"
+official generate gives the same tokens: True
+golden/loop_q4: 3 tensors
+```
+
+`cargo test --release --test generate -- --nocapture --test-threads=1`, in `engine/`. Device: Mac native.
+
+```
+test float_answer_matches_pytorch_word_by_word ... loop: layers 284 tensors in 284 GPU buffers, 5866621952 bytes, largest buffer 62914560 bytes
+prompt tokens: 353, answer tokens: 24
+mean time per word after the prompt, on this machine: 92.6 ms
+largest score difference of all steps: 6.723404e-5
+same answer as PyTorch: true
+test four_bit_answer_matches_pytorch_word_by_word ... loop_q4: layers 437 tensors in 437 GPU buffers, 826319872 bytes, largest buffer 7864320 bytes
+prompt tokens: 353, answer tokens: 30
+mean time per word after the prompt, on this machine: 152.8 ms
+largest score difference per step: ["3.2e-5", "2.4e-5", "2.9e-5", "3.2e-5", "2.9e-5", "3.1e-5", "2.8e-5", "2.5e-5", "2.5e-5", "3.3e-5", "3.3e-5", "3.1e-5", "3.3e-5", "2.6e-5", "2.5e-5", "2.7e-5", "2.9e-5", "4.3e-5", "3.0e-5", "3.0e-5", "2.9e-5", "3.6e-5", "3.8e-5", "3.0e-5", "3.2e-5", "3.0e-5", "3.1e-5", "2.6e-5", "3.2e-5", "5.5e-5"]
+largest score difference of all steps: 5.51939e-5
+same answer as PyTorch: true
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.55s
+```
+
+Deliberate-bug check: `layers_q4` exported with `--group 64` (780,498,944 bytes) against the golden of 32. `largest score difference of all steps: 3.8400621e0`, `same answer as PyTorch: true`, test failed on the score tolerance. So the words alone would not have caught it. The file was then exported again with `--group 32` (826,319,872 bytes).
+
+`cargo test --release -- --nocapture --test-threads=1`, in `engine/`: 7 passed, 0 failed. The time per word was 89.3 ms (float32) and 153.2 ms (4 bits) in this run.
+
+What the time says: on the Mac, a word with 4-bit layers takes about 1.65 times as long as with float32 layers. The packed kernel computes 8 rows at a time, so with 1 row it unpacks every weight for 1 row only, and the unpacking costs more than the bytes it saves. Both times also hold the float32 output layer (1,048,576,000 bytes per word) and the read-back of 128000 scores. This is step 4 of the plan, the fast matrix-vector kernels.
+
+Not measured: the time per word on the iPhone. Next step: the token table at 4 bits, as one packed buffer, with the token rows unpacked on the GPU and the output layer as a packed matrix.
