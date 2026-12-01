@@ -35,7 +35,7 @@ mod web;
 pub use attention_layer::AttentionLayer;
 pub use config::{LAYER_KINDS, LayerKind};
 pub use conv_layer::ConvLayer;
-pub use generate::{Generator, PromptInput, STOP_IDS, Timings};
+pub use generate::{AUDIO_EOS, Generator, PromptInput, STOP_IDS, Speech, Timings};
 pub use language_model::LanguageModel;
 // nn.Linear without bias, float or packed. tests/grouped_linear.rs checks the packed kernel with it.
 pub use linear::bind_linear;

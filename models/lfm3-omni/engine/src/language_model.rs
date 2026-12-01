@@ -36,7 +36,7 @@ pub struct LanguageModel {
     _kernels: Vec<BoundKernel>,
     // The final hidden rows [rows][width], the last of them alone, and the scores of each chunk of the output layer.
     last_hidden: GpuBuffer,
-    _last_row: GpuBuffer,
+    last_row: GpuBuffer,
     scores: Vec<(GpuBuffer, u32)>,
 }
 
@@ -75,7 +75,7 @@ impl LanguageModel {
         }
         // The final norm and the output layer join the last group.
         submits.last_mut().ok_or(EngineError::EmptyInput)?.extend(kernels.iter().flat_map(|kernel| kernel.dispatches().iter().cloned()));
-        Ok(Self { submits, _layers: bound, _kernels: kernels, last_hidden, _last_row: last_row, scores: scores.scores })
+        Ok(Self { submits, _layers: bound, _kernels: kernels, last_hidden, last_row, scores: scores.scores })
     }
 
     // The dispatches of each submit, in run order.
@@ -91,6 +91,11 @@ impl LanguageModel {
     // The final hidden rows [rows][width], after the final norm.
     pub fn last_hidden(&self) -> &wgpu::Buffer {
         &self.last_hidden
+    }
+
+    // The last row of the run after the final norm, [width]: the input of the output layer and of the depth decoder.
+    pub fn last_row(&self) -> &GpuBuffer {
+        &self.last_row
     }
 
     // The scores of every token of the vocabulary for the token after the last row of the run.

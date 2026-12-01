@@ -5,7 +5,8 @@
 # The block above tells `uv run` which Python and which packages this script needs.
 
 # Writes the weights of the speech output that the engine has so far to weights/speech_out.bin and .json, in float32:
-# the depth decoder. Its 12 code tables (depth_embeddings.<i>.embedding, [2017][1024] each) become one tensor
+# the depth decoder, and the codebook embedding of the language model (codebook_embedding.weight, [12 x 2017][2048]),
+# whose rows are the next input after each speech frame. The 12 code tables of the depth decoder (depth_embeddings.<i>.embedding, [2017][1024] each) become one tensor
 # depth.code_tables [12][2017][1024], and their 12 norms one tensor depth.code_norms [12][1024], so that one kernel
 # reaches every codebook through one binding. The other names keep their place after "depth.".
 # Run it in the model folder: `uv run python/export_speech_out.py`.
@@ -44,6 +45,7 @@ def tensors(reader):
         yield entry("depth." + name.removeprefix(DEPTH), reader.get_tensor(name))
     yield entry("depth.code_tables", torch.stack([reader.get_tensor(f"{DEPTH}depth_embeddings.{index}.embedding.weight") for index in range(CODEBOOKS)]))
     yield entry("depth.code_norms", torch.stack([reader.get_tensor(f"{DEPTH}depth_embeddings.{index}.embedding_norm.weight") for index in range(CODEBOOKS)]))
+    yield entry("codebook_embedding.weight", reader.get_tensor("model.codebook_embedding.weight"))
 
 
 source = hf_hub_download(MODEL_ID, "model.safetensors", revision=REVISION)

@@ -1288,3 +1288,42 @@ Both bugs were then removed (`cmp` with the saved copy).
 `cargo test --release -- --nocapture --test-threads=1`, in `engine/`: `passed 16 failed 0 ignored 1` (the profile test), with the numbers of the earlier entries: `layer 4: largest difference from PyTorch 4.7683716e-6`, the loops `5.555153e-5` and `4.4345856e-5`, the encoder and both spoken questions as before.
 
 Not measured: the time of a pass. The scores read the 99.1 MB of the tables once per pass, and a frame has 3 passes. Not run on the iPhone. Next step: the frame loop: 3 passes in the order of `frame_orders`, greedy choice with the repetition penalty, the code embedding of the frame into the language model, against `frame_codes`.
+
+## 2026-12-01: The frames of a spoken answer
+
+The user asked for the next step: the frame loop of a spoken answer, against `golden/speech_out`.
+
+The loop of `generate` in `generation_mode="audio"`, from `modeling_lfm3_omni.py`: `generate` appends `<|audio_start|>` (125012) to the prompt. The hidden state of each frame is `last_hidden_state[:, -1]` of the last run, after the final norm, the same row that the output layer reads. `sample_audio_frame` reveals the codebooks of `torch.randperm(12)` in 3 passes of 4. Every codebook of a pass reads the scores of the same depth decoder call. `_sample` applies `RepetitionPenaltyLogitsProcessor(1.2)` with the codes of the last 64 frames of that codebook (a positive score divided by 1.2, a negative one multiplied), then takes `argmax`, because `audio_temperature` 0 builds no warpers. A frame with the code 2016 ends the speech and is not part of `audio_codes`. The next input is `get_audio_out_embeds`: the sum of the rows `code + 2017 x codebook` of `codebook_embedding`.
+
+Files added:
+
+- `engine/src/generate/speak.rs`: `Generator::speak`, the loop above, with `Speech` (the frames, and whether an end frame came) and `AUDIO_EOS`. The order of each frame comes from the caller, so a test can give the order of PyTorch. `on_frame` sees the hidden state that each frame starts from. A unit test checks the repetition penalty.
+- `engine/tests/speech_out.rs`: `speech_frames_match_pytorch`, the loop with the float32 language model, the prompt of the set with `<|audio_start|>`, and the orders of `frame_orders`, against `frame_hidden` and `frame_codes`.
+
+Files changed:
+
+- `engine/src/generate.rs` became `engine/src/generate/mod.rs`. The generator keeps the last row of every run in its own buffer (`last_hidden`), which the depth decoder binds to. A run of rows reads from a given row (`PromptInput::Rows.first`), so one frame row can feed a word step.
+- `engine/src/language_model.rs`: `last_row()`.
+- `python/export_speech_out.py`: also writes `codebook_embedding.weight` [24204, 2048]: `speech_out: 533874176 bytes`. In float32 it has 198.3 MB, more than one GPU binding may hold, so in this check the CPU adds the 12 rows of each frame, read from the file.
+
+`cargo test --release --test speech_out -- --nocapture`, in `engine/`. Device: Mac native.
+
+```
+prompt tokens: 35, frames: 30 (PyTorch 30), ended: true
+hidden state of each frame: largest difference from PyTorch 1.0967255e-5 over 31 frames
+frames with the same 12 codes as PyTorch: 30 of 30
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.34s
+```
+
+The engine speaks the frames of PyTorch: all 30 frames have the same 12 codes, the 31st is the end frame, and the hidden state that each frame starts from matches within 1.10e-5.
+
+Deliberate-bug checks, with `cargo test --release --test speech_out speech_frames -- --nocapture`:
+
+1. No repetition penalty (1.0): `frames: 32 (PyTorch 30)`, `largest difference from PyTorch 3.708283e0`, `frames with the same 12 codes as PyTorch: 2 of 30`, test failed.
+2. The codebooks in the order 0 to 11 for every frame: `frames: 32 (PyTorch 30)`, `3.5455825e0`, `0 of 30`, test failed.
+
+The first try of check 1 failed with `range end index 65536 out of range for slice of length 63488` in the test itself: the frames went on past the golden ones, and the callback read past `frame_hidden`. The callback now skips frames that the golden set does not have, and the checks of the frames report them. Both bugs were then removed (`cmp` with the saved copies).
+
+`cargo test --release -- --nocapture --test-threads=1`, in `engine/`: `passed 18 failed 0 ignored 1`, with the numbers of the earlier entries.
+
+Not measured: the time of a frame. The loop reads back the scores of each pass and the hidden state of each frame to the CPU, and the language model also computes the scores of the text tokens, which a frame does not need. Not run on the iPhone. Next step: the codec, from the 30 frames of codes to the 24 kHz waveform of `golden/speech_out`.

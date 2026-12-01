@@ -26,12 +26,12 @@ const PROMPT_CHUNK_ROWS: u32 = 32;
 // Bytes of one float32 value.
 const F32_BYTES: u64 = 4;
 
-// The input rows of a prompt: token ids, whose rows come from the token table, or rows that are on the GPU already,
-// [tokens][width], for a prompt with audio rows in it.
+// The input rows of a run: token ids, whose rows come from the token table, or rows that are on the GPU already,
+// [tokens][width], for a prompt with audio rows in it or for one speech frame. A run of rows reads `count` rows from row `first` on.
 #[derive(Clone, Copy)]
 pub enum PromptInput<'b> {
     Ids(&'b [u32]),
-    Rows { rows: &'b wgpu::Buffer, count: u32 },
+    Rows { rows: &'b wgpu::Buffer, count: u32, first: u32 },
 }
 
 impl PromptInput<'_> {
@@ -70,11 +70,11 @@ impl<'a, S: WeightSource> Run<'a, S> {
                 self.token_rows.write(gpu, ids, &self.hidden)?;
                 self.token_rows.dispatches()
             }
-            PromptInput::Rows { rows, .. } => {
+            PromptInput::Rows { rows, first, .. } => {
                 // The rows of this run, copied into the buffer that the model reads. The queue runs it before the submits below.
                 let row_bytes = self.hidden.size() / u64::from(self.rows);
                 let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-                encoder.copy_buffer_to_buffer(rows, u64::from(start) * row_bytes, &self.hidden, 0, self.hidden.size());
+                encoder.copy_buffer_to_buffer(rows, u64::from(first) * row_bytes, &self.hidden, 0, self.hidden.size());
                 gpu.queue.submit([encoder.finish()]);
                 &[]
             }
@@ -95,12 +95,13 @@ pub struct Timings {
     pub word_seconds: Vec<f64>,
 }
 
-// Everything a conversation needs: the weights, the output layer and the memory.
+// Everything a conversation needs: the weights, the output layer, the memory, and the last row of the last run.
 pub struct Generator<'a, S: WeightSource> {
     layers: &'a GpuWeights,
     table: TokenTable<'a, S>,
     output: OutputLayer<'a>,
     memory: Memory,
+    last_hidden: GpuBuffer,
 }
 
 impl<'a, S: WeightSource> Generator<'a, S> {
@@ -108,7 +109,20 @@ impl<'a, S: WeightSource> Generator<'a, S> {
     pub fn new(gpu: &Gpu, layers: &'a GpuWeights, table: TokenTable<'a, S>, capacity: u32) -> Result<Self, EngineError> {
         let output = OutputLayer::new(gpu, &table)?;
         let memory = Memory::new(gpu, capacity);
-        Ok(Self { layers, table, output, memory })
+        let last_hidden = gpu.empty_storage_buffer("last hidden of the conversation", output.width() as usize);
+        Ok(Self { layers, table, output, memory, last_hidden })
+    }
+
+    // The last row of the last run after the final norm, [width]. The depth decoder binds to it.
+    pub fn last_hidden(&self) -> &GpuBuffer {
+        &self.last_hidden
+    }
+
+    // Copy the last row of `run` into last_hidden. The queue runs it after the submits of the run.
+    fn keep_last_hidden(&self, gpu: &Gpu, run: &Run<'a, S>) {
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_buffer_to_buffer(run.model.last_row(), 0, &self.last_hidden, 0, self.last_hidden.size());
+        gpu.queue.submit([encoder.finish()]);
     }
 
     // Answer `prompt` with up to `max_new` tokens. `on_step` sees the scores of each step before its token is chosen.
@@ -141,7 +155,7 @@ impl<'a, S: WeightSource> Generator<'a, S> {
         let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         encoder.copy_buffer_to_buffer(audio, 0, &rows, u64::from(first) * row_bytes, u64::from(audio_rows) * row_bytes);
         gpu.queue.submit([encoder.finish()]);
-        self.read_input(gpu, PromptInput::Rows { rows: &rows, count }).await
+        self.read_input(gpu, PromptInput::Rows { rows: &rows, count, first: 0 }).await
     }
 
     // Run `input` into the memory, in full chunks and then the rest. Returns the scores of the first answer token.
@@ -155,13 +169,14 @@ impl<'a, S: WeightSource> Generator<'a, S> {
         for start in (0..length).step_by(chunk as usize) {
             let rows = chunk.min(length - start);
             last_run = if rows == chunk { &full } else { last.as_ref().ok_or(EngineError::EmptyInput)? };
-            // The ids of this chunk, or the same buffer of rows, read from row `start`.
+            // The ids of this chunk, or the rows of the same buffer from row `start` on.
             let part = match input {
                 PromptInput::Ids(ids) => PromptInput::Ids(&ids[start as usize..(start + rows) as usize]),
-                rows_input => rows_input,
+                PromptInput::Rows { rows: buffer, first, .. } => PromptInput::Rows { rows: buffer, count: rows, first: first + start },
             };
             last_run.run(gpu, &self.memory, part, start).await?;
         }
+        self.keep_last_hidden(gpu, last_run);
         last_run.model.scores(gpu).await
     }
 
@@ -181,6 +196,7 @@ impl<'a, S: WeightSource> Generator<'a, S> {
             // The new token is at position start + step.
             let started = Instant::now();
             word.run(gpu, &self.memory, PromptInput::Ids(&[token]), start + step as u32).await?;
+            self.keep_last_hidden(gpu, &word);
             scores = word.model.scores(gpu).await?;
             word_seconds.push(started.elapsed().as_secs_f64());
         }
@@ -206,6 +222,11 @@ fn audio_span(prompt: &[u32], audio_token: u32, audio_rows: u32) -> Result<u32, 
     }
     Ok(first as u32)
 }
+
+// speak.rs: the speech frames of an answer, with the depth decoder.
+mod speak;
+
+pub use speak::{AUDIO_EOS, Speech};
 
 // The token with the best score. The first one wins a tie, as torch.argmax does.
 fn best(scores: &[f32]) -> u32 {
