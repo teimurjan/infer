@@ -879,3 +879,44 @@ What the numbers say:
 - The prompt took 2.80 s, against 3.16 s. The prompt runs of 32 rows still use `linear_grouped.wgsl`.
 
 Not measured: the audio parts. A pass of speech also runs the depth decoder and the codec, so the 29.7 ms that are left are not all free. Next step: plan step 5, speech in.
+
+## 2026-12-01: The golden set of a spoken question
+
+The user asked for the next step: plan step 5, speech in. This step is its reference run and golden set, as step 1 was for text.
+
+The parts of the speech input, from `config.json` and `modeling_lfm3_omni.py` of the pinned commit:
+
+- Features (`feature_extraction_lfm3_omni.py`): 128 mel bins, one frame per 160 samples (10 ms at 16 kHz), a window of 400.
+- `Lfm3OmniDownsampler`: three 3 x 3 convolutions with stride 2 over the (mel, time) plane, with SiLU: `conv_in` (1 to 256 channels), then a depthwise `conv_mid` and a 1 x 1 `lin_mid`, then a depthwise `conv_end` and a 1 x 1 `lin_end`. 8 frames and 128 mel bins become 16 x 256 values, and `lin_out` (a 1 x 1 convolution) makes 768 of them. One audio token per 80 ms.
+- The encoder: an LFM2 model (`model_type` "lfm2") of 17 layers, width 768, 8 query heads and 4 key-value heads, feed-forward size 2560 in the config. The layer types are conv, conv, full_attention, repeated, then two more full_attention layers: 10 convolution layers and 7 attention layers. The attention sees the last 32 positions (`sliding_window` 32). The convolution keeps 3 positions (`conv_L_cache` 3). A final norm follows the last layer.
+- `Lfm3OmniProjector`: LayerNorm (768), Linear 768 to 2048, GELU, Linear 2048 to 2048. Its rows take the places of the `<|audio|>` tokens of the prompt.
+
+Files added: `python/dump_speech_golden.py`. It records the question of `golden/text` ("What is the capital of France? Answer in one word.") with the macOS voice (`say`, 16-bit mono at 16 kHz), builds the chat of the README for a spoken question with the system turn "Respond in text.", and saves to `golden/speech`: the recording (`question.wav` and `waveform`), `input_features`, `downsampled`, `encoder_hidden_00` (the input of layer 0, the same as `downsampled`) to `encoder_hidden_17` (the output of layer 16), `encoded` (after the final norm), `audio_rows` (after the projector), `prompt_ids` and `answer_ids`. A forward hook on each encoder layer keeps its output.
+
+Failed first: `ImportError: This modeling file requires the following packages that were not found in your environment: torchvision`. The processor also loads the image processor of the model. `torchvision` is now in the script header. The first full run printed `It is strongly recommended to pass the sampling_rate argument to Lfm3OmniFeatureExtractor()`. The call now passes `sampling_rate=16000`, and the features, the answer and all printed shapes stayed the same.
+
+`uv run python/dump_speech_golden.py`, in the model folder. Device: Mac Python. It took 20.4 s (`time`), with the model in the cache.
+
+```
+question: "What is the capital of France? Answer in one word.", 54101 samples, 3.38 s
+downsampler: 3285760 parameters
+encoder layers: 106219584 parameters
+projector: 5772800 parameters
+prompt text: "<|startoftext|><|im_start|>system\nRespond in text.<|im_end|>\n<|im_start|>user\n<|vision_start|><|audio|><|vision_end|><|im_end|>\n<|im_start|>assistant\n<think></think>"
+features: [1, 128, 337], valid frames 337; prompt ids: 65, audio tokens 43
+downsampled: [1, 43, 768], encoder layers: 17, encoded: [1, 43, 768], audio rows: [43, 2048]
+answer ids (2): [41176, 124900]
+answer: "Paris<|im_end|>"
+golden/speech: 25 tensors
+```
+
+A check of the final norm, with `safetensors` in `uv run --with`: `layer 17 output vs encoded: largest difference 46.64421081542969 largest value 25.657377243041992`. So `encoded` is not the output of the last layer: the final norm of the LFM2 model comes after it.
+
+What the numbers say:
+
+- The spoken question gives the answer of the typed one: "Paris", the same 2 tokens (41176, 124900).
+- 3.38 s of speech is 337 frames and 43 audio tokens (337 / 8, rounded up).
+- The speech input has 115,278,144 parameters: 115.3 MB at 8 bits. The memory plan of 2026-11-24 has room for it.
+- The recording depends on the voice of macOS, so it can differ on another Mac. The golden set keeps the recording, and the engine tests read it from there.
+
+Next step: the feature extraction and the downsampler in the engine, checked against `input_features` and `downsampled`.
