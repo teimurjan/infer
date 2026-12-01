@@ -1629,3 +1629,42 @@ On the iPhone, a frame took 72.4 ms: 13.8 frames per second, and real-time speec
 
 Not done: the page takes the codebook orders of PyTorch, so a real answer needs random orders. The page does not play the waveform yet. Next step: random codebook orders and playback of the spoken answer on the page.
 
+## 2026-12-01: Random codebook orders and a player
+
+Step: the page makes random codebook orders, as the model does in real use, and the developer page plays the spoken answer.
+
+Files changed:
+
+- `client/orders.ts` (new): `randomOrders(frames)`, a Fisher-Yates shuffle of 0 to 11 per frame with `crypto.getRandomValues`.
+- `client/wav.ts` (new): `wavBlob(samples, rate)`, a 16-bit mono WAV file, scaled as `python/dump_speech_out_golden.py` writes it.
+- `client/tests/listen.ts` (new): the sizes of the speech output (24000 samples per second, 1920 per frame, 12.5 frames per second) and `audioPlayer(waveform)`.
+- `client/tests/random-speech.ts` (new): the test `random-speech` speaks the golden sentence with random orders. It passes if the speech ends with an end frame, and the waveform has 1920 finite samples per frame. The codes are not compared, because PyTorch used other random orders. The page shows a player.
+- `client/tests/spoken-answer.ts`: shows a player too.
+- `packages/browser/src/test-suite.ts`, `apps/site/src/dev/runner.ts`, `apps/site/src/shell/site.css`: `TestContext.show` (root `PROGRESS.md`).
+
+A check script (scratchpad, not kept) with `bun`:
+
+```
+orders that are permutations: 20000 of 20000
+first codebook counts (expect about 1666.6666666666667 each): 1698 1598 1729 1671 1696 1652 1739 1651 1577 1689 1640 1660
+wav bytes: 130604 python: 130604 same bytes: true
+```
+
+The WAV file of the `golden/speech_out_q8_q4` waveform is the same, byte for byte, as `answer.wav` of Python. The first version differed in 3 of 65280 samples, by one step each: numpy multiplies in float32, and JavaScript in float64. `Math.fround` now rounds the product to float32 first.
+
+`bun run typecheck` and the site build: no errors.
+
+Device: Mac Chrome 158, on `bun run serve`, with the run button of the page. Events: `runs/manual-1796142226588-s7d8ew.jsonl`.
+
+```
+random-speech: layers_q4: from cache, 826319872 bytes in 2.18 s, 378.5 MB/s
+random-speech: prompt: 35 tokens; first order: [4, 6, 7, 9, 8, 11, 5, 2, 3, 1, 0, 10]
+random-speech: frames: 32 (PyTorch with its orders: 34), ended: true
+random-speech: waveform: 61440 samples, 2.56 s; finite: true; largest value 0.5399
+random-speech: prompt: 989.4 ms; frames: 2575.8 ms, 78.1 ms per frame (real time: 80 ms); codec: 163.6 ms; longest submit 68.2 ms
+random-speech: GPU: peak 1412070700 bytes, live 1154485648 bytes; WASM memory 3801088 bytes
+random-speech: PASSED: 32 frames, ended, 78 ms per frame; tap play to listen
+```
+
+A screenshot showed the player under the test, with 0:02 of sound. Not listened to yet. Not run on the iPhone. Next step: the user runs `bun run phone lfm3-omni:random-speech`, taps play on the phone, and says if the sentence sounds right.
+

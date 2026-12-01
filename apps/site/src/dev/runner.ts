@@ -14,8 +14,8 @@ import { checkSupport } from '../shell/support.ts';
 // The id of "run every test" in the page address.
 const ALL = 'all';
 
-// One row of the list: the test, its status badge, its time and its Run button.
-type Row = { test: TestCase; status: Badge; time: HTMLElement; run: HTMLButtonElement };
+// One row of the list: the test, its status badge, its time, its Run button, and the place of what the test shows.
+type Row = { test: TestCase; status: Badge; time: HTMLElement; run: HTMLButtonElement; shown: HTMLElement };
 
 // The text of a thrown value. The engine throws JavaScript Errors with the Rust message.
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -24,7 +24,7 @@ const errorText = (error: unknown): string => (error instanceof Error ? error.me
 export async function mountSuite(suite: TestSuite, extras: readonly HTMLElement[] = []): Promise<void> {
     const report = reporter(`${suite.model}/dev`);
     const output = logView();
-    const rows: Row[] = suite.tests.map(test => ({ test, status: badge('not run'), time: h('span', { class: 'ui-num ui-small ui-muted' }, ''), run: button('run') }));
+    const rows: Row[] = suite.tests.map(test => ({ test, status: badge('not run'), time: h('span', { class: 'ui-num ui-small ui-muted' }, ''), run: button('run'), shown: h('div', { class: 'site-test-shown' }) }));
     // The GPU line fills in after the check, so the page shows at once.
     const gpuLine = h('p', { class: 'ui-small ui-muted ui-num' }, 'GPU: checking…');
     const runAll = button('run all', { kind: 'primary' });
@@ -43,7 +43,8 @@ export async function mountSuite(suite: TestSuite, extras: readonly HTMLElement[
                 h('div', { class: 'site-test' },
                     h('div', { class: 'ui-row', style: 'gap: var(--s-3); align-items: baseline' }, h('span', { class: 'ui-sense-n' }, String(index + 1)), h('h3', {}, row.test.title), row.status.element, row.time),
                     row.run,
-                    h('p', {}, row.test.description))))),
+                    h('p', {}, row.test.description),
+                    row.shown)))),
         h('section', { class: 'ui-section', style: 'margin-top: var(--s-6)', 'aria-labelledby': 'log-label' }, h('h2', { class: 'ui-section-label', id: 'log-label' }, 'log'), output.element),
     );
 
@@ -57,10 +58,13 @@ export async function mountSuite(suite: TestSuite, extras: readonly HTMLElement[
     const runOne = async (row: Row): Promise<TestOutcome> => {
         row.status.set('running', 'accent');
         say(`${row.test.id}: started`, 'muted');
+        // What the last run showed goes away.
+        row.shown.replaceChildren();
         const started = performance.now();
         const outcome = await row.test.run({
             say: line => say(`${row.test.id}: ${line}`),
             metric: (name, value, unit) => report.send({ kind: 'metric', name: `${row.test.id}: ${name}`, value, unit }),
+            show: element => row.shown.append(element),
         }).catch((error: unknown): TestOutcome => ({ passed: false, summary: errorText(error) }));
         row.time.textContent = formatSeconds((performance.now() - started) / 1000);
         row.status.set(outcome.passed ? 'passed' : 'failed', outcome.passed ? 'success' : 'danger');

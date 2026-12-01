@@ -4,10 +4,11 @@ import type { TestSuite } from '@infer/browser/test-suite';
 import { answerTest } from './answer.ts';
 import { profileTest } from './profile.ts';
 import { speechTest } from './speech.ts';
+import { randomSpeechTest } from './random-speech.ts';
 import { spokenAnswerTest } from './spoken-answer.ts';
 
 export const suite: TestSuite = {
     model: 'lfm3-omni',
     title: 'LFM3-Omni',
-    tests: [answerTest, profileTest, speechTest, spokenAnswerTest],
+    tests: [answerTest, profileTest, speechTest, spokenAnswerTest, randomSpeechTest],
 };

@@ -55,3 +55,6 @@
 .site-test { display: grid; grid-template-columns: 1fr auto; gap: var(--s-1) var(--s-3); align-items: center; padding: var(--s-3) 0; border-bottom: 1px solid var(--hair); }
 .site-test p { grid-column: 1 / -1; font-size: var(--size-small); color: var(--ink-2); max-width: var(--measure); }
 .site-test h3 { font-size: 1.25rem; }
+.site-test-shown { grid-column: 1 / -1; }
+.site-test-shown:empty { display: none; }
+.site-test-shown audio { width: 100%; max-width: var(--measure); }

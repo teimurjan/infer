@@ -849,3 +849,8 @@ Files added: `packages/engine-core/src/layers/packed/matvec_grouped.wgsl` and `m
 ## 2026-12-01: The bytes of the weights under a name prefix
 
 Files changed: `packages/engine-core/src/weights/gpu_weights.rs`. `GpuWeights::bytes_of_prefix` adds the buffer sizes of the tensors whose name starts with a prefix. LFM3 uses it to put layers into submits by the bytes of weights they read. The full entry is "2026-12-01: The spoken question through the whole model" in `models/lfm3-omni/PROGRESS.md`.
+
+## 2026-12-01: Tests can show an element
+
+Files changed: `packages/browser/src/test-suite.ts`, `apps/site/src/dev/runner.ts` and `apps/site/src/shell/site.css`. `TestContext.show(element)` puts an element under the test on the developer page, for example an audio player. The next run of the test removes it. The Mac gets no copy. The SD-Turbo tests do not call it. The full entry is "2026-12-01: Random codebook orders and a player" in `models/lfm3-omni/PROGRESS.md`.
+

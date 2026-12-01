@@ -1,11 +1,13 @@
 // The spoken answer test: the prompt of the golden set goes through the 4-bit language model, the depth decoder and the
 // codec with the 8-bit speech output, in the codebook orders of PyTorch. The codes of every frame and the waveform must
-// match PyTorch with the same rounded weights.
+// match PyTorch with the same rounded weights. The page shows a player of the answer.
 
 import type { TestCase } from '@infer/browser/test-suite';
 import type { SpokenAnswer } from '../../engine/pkg/lfm3_engine.js';
 import { readSpokenGolden } from '../golden.ts';
 import { LAYERS_FILE, SPEECH_OUT_FILE, TABLE_FILE } from '../weights.ts';
+import { CODEBOOKS } from '../orders.ts';
+import { FRAMES_PER_SECOND, OUTPUT_RATE, audioPlayer } from './listen.ts';
 import { MB, loadModel } from './load.ts';
 import { session } from './session.ts';
 
@@ -15,10 +17,6 @@ const WAVEFORM_TOLERANCE = 1e-3;
 const GOLDEN_SET = 'speech_out_q8_q4';
 // The most frames, as in python/dump_speech_out_golden.py.
 const MAX_FRAMES = 64;
-// Codes in one frame, the rate of the waveform, and the frames of one second of real-time speech.
-const CODEBOOKS = 12;
-const OUTPUT_RATE = 24_000;
-const FRAMES_PER_SECOND = 12.5;
 
 // The largest difference of two arrays, or Infinity if their lengths differ.
 const largestDifference = (actual: Float32Array, expected: Float32Array): number =>
@@ -28,7 +26,7 @@ export const spokenAnswerTest: TestCase = {
     id: 'spoken-answer',
     title: 'Spoken answer',
     description: `Streams ${LAYERS_FILE}, ${TABLE_FILE} and ${SPEECH_OUT_FILE}, speaks the answer of golden/${GOLDEN_SET}, and compares the codes and the waveform with PyTorch.`,
-    async run({ say, metric }) {
+    async run({ say, metric, show }) {
         const { engine, wasmMemory } = await session();
         try {
             await loadModel(engine, say, [SPEECH_OUT_FILE]);
@@ -43,6 +41,7 @@ export const spokenAnswerTest: TestCase = {
             const largest = largestDifference(spoken.waveform, golden.waveform);
             // Real time needs one frame per 80 ms. The end frame is the last of the frames that the timer saw.
             const frameMs = (spoken.framesSeconds * 1000) / (frames + 1);
+            show(audioPlayer(spoken.waveform));
             say(`frames: ${frames}, ended: ${spoken.ended}; same codes as PyTorch: ${sameCodes}`);
             say(`waveform: ${spoken.waveform.length} samples (PyTorch ${golden.waveform.length}), ${(spoken.waveform.length / OUTPUT_RATE).toFixed(2)} s; largest difference from PyTorch ${largest.toExponential(3)}`);
             say(`prompt: ${(spoken.promptSeconds * 1000).toFixed(1)} ms; frames: ${(spoken.framesSeconds * 1000).toFixed(1)} ms, ${frameMs.toFixed(1)} ms per frame (real time: ${(1000 / FRAMES_PER_SECOND).toFixed(0)} ms); codec: ${(spoken.codecSeconds * 1000).toFixed(1)} ms; longest submit ${(engine.takeLongestSubmit() * 1000).toFixed(1)} ms`);
