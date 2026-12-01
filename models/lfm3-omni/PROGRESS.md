@@ -1697,3 +1697,58 @@ random-speech: PASSED: 34 frames, ended, 79 ms per frame; tap play to listen
 
 Listened to by the user on the iPhone on 2026-12-01: "the final audio is correct". Why OPFS did not open in that tab is not known (a private tab is one known cause; not checked).
 
+## 2026-12-01: The tokenizer and the chat template
+
+Step: the first part of the voice page (plan step 7). The engine turns text into the token ids of the official tokenizer, and writes the prompt of the chat template for text turns. Before, every prompt came from a golden set.
+
+Files added:
+
+- `python/export_tokenizer.py`: writes `weights/tokenizer_vocab.json` (124893 entries, 2252214 bytes), `weights/tokenizer_merges.txt` (293320 merges, 3478679 bytes) and `weights/tokenizer_added.json` (140 added tokens, 4105 bytes) from `tokenizer.json`. It stops if `tokenizer.json` has a setting that the engine does not follow: BPE with `ignore_merges`, no normalizer, the split pattern, byte level without a prefix space, added tokens without strip.
+- `python/dump_tokenizer_golden.py`: `golden/tokenizer/cases.json`, the ids of 19 texts (specials, contractions in both cases, numbers, whitespace runs, line breaks, other scripts, emoji, code, and words that only `ignore_merges` keeps whole) and the text and ids of 4 chat prompts.
+- `engine/src/tokenizer/mod.rs`: `Tokenizer::new(vocab, merges, added)` and `encode(text)`. The added tokens are cut out first, the rest is split by the pattern of the pre-tokenizer with `fancy-regex` (the pattern has the lookahead `\s+(?!\S)`, which the regex crate does not have), then each piece goes through byte pair encoding.
+- `engine/src/tokenizer/added.rs`: the longest added token at each place wins.
+- `engine/src/tokenizer/bpe.rs`: byte-level byte pair encoding on ids, with `ignore_merges`: a piece that is a vocabulary entry as a whole is that entry.
+- `engine/src/tokenizer/chat.rs`: `chat_prompt(system, turns)`, the prompt of `chat_template.jinja` for text turns with the generation prompt, thinking off.
+- `engine/tests/tokenizer.rs`: both against `golden/tokenizer/cases.json`.
+
+Files changed: `engine/Cargo.toml` (`serde_json`, `fancy-regex`), `engine/src/lib.rs`, and the byte alphabet moved to engine-core (root `PROGRESS.md`).
+
+`uv run python/dump_tokenizer_golden.py`, in the model folder. Device: Mac Python. The chat prompts of the official template:
+
+```
+text question: "<|startoftext|><|im_start|>system\nRespond in text.<|im_end|>\n<|im_start|>user\nWhat is the capital of France? Answer in one word.<|im_end|>\n<|im_start|>assistant\n<think></think>" -> 32 ids
+speech synthesis: "<|startoftext|><|im_start|>system\nPerform TTS in American English using a female voice.<|im_end|>\n<|im_start|>user\nThe capital of France is Paris.<|im_end|>\n<|im_start|>assistant\n<think></think>" -> 34 ids
+user only: "<|startoftext|><|im_start|>user\nHello there!<|im_end|>\n<|im_start|>assistant\n<think></think>" -> 14 ids
+two turns: "...<|im_start|>assistant\n<think></think>Hello.<|im_end|>\n<|im_start|>user\nHow are you?<|im_end|>\n<|im_start|>assistant\n<think></think>" -> 38 ids
+golden/tokenizer/cases.json: 19 texts, 4 chats
+```
+
+`cargo test --release --test tokenizer -- --nocapture --test-threads=1`, in `engine/`. Device: Mac native.
+
+```
+"text question": same text true, same ids true, 32 ids
+"speech synthesis": same text true, same ids true, 34 ids
+"user only": same text true, same ids true, 14 ids
+"two turns": same text true, same ids true, 38 ids
+speech synthesis prompt: same ids as golden/speech_out: true
+loaded in 95 ms
+same  "  two spaces, three   spaces,\ttab, end s": 14 ids
+same  "Ünïcödé: café, naïve, Straße, Добрый ден": 32 ids
+same  "Emoji: 😀👍🏽🇫🇷 and symbols ©®™ → ∑ √": 22 ids
+same  "AUTO_INCREMENT, a struc and an impleme i": 13 ids
+test result: ok. 2 passed; 0 failed
+```
+
+All 19 texts gave the same ids (only some lines are above). The tokenizer files load in 95 ms on the Mac.
+
+Deliberate-bug checks:
+
+1. The pattern without `\s+(?!\S)`: `OTHER "  two spaces, three   spaces,\ttab, end s": 15 ids`, test failed.
+2. No whole-entry shortcut (`ignore_merges`): the first 18 texts still passed. A search of the vocabulary with the `tokenizers` library (a scratchpad script) found 1885 ASCII entries that the merges alone split, such as " struc" and "_INCREMENT". With the text "AUTO_INCREMENT, a struc and an impleme in one tegory" added to the golden set: `OTHER ...: 19 ids` (13 expected), test failed.
+
+Both bugs were then removed (`cmp` with the saved copies).
+
+`cargo test --release --no-fail-fast -- --test-threads=1`, in `engine/`: `passed 22 failed 3 ignored 1`. The 3 failures were the float32 language model tests (`float_answer_matches_pytorch_word_by_word`, `spoken_question_matches_pytorch`, `spoken_answer_matches_pytorch`), each with one submit over the limit (`one submit took 1759.0 ms`, `2399.0 ms`, `256.4 ms`), at a load average of 17 to 25 on the Mac. This step does not change them. The float32 word test then passed once on the code before the step (`git stash`), and failed once (539.1 ms) and passed once (longest submit 129.9 ms) on the new code. So the failures follow the load of the Mac. The new tokenizer tests and every packed test passed. Clippy prints the same 10 warning lines as before the step.
+
+`bun run build:wasm`: the WASM file went from 601834 to 605241 bytes. The page does not call the tokenizer yet. Next step: the tokenizer in the browser, with its three files, and a page test that types a sentence and speaks it.
+

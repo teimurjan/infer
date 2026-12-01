@@ -858,3 +858,7 @@ Files changed: `packages/browser/src/test-suite.ts`, `apps/site/src/dev/runner.t
 
 Files changed: `packages/browser/src/weight-cache.ts`. `openCache(name, onError)` catches a failed `navigator.storage.getDirectory()` or folder open, gives null, and passes the error to `onError`. In a Safari tab on the iPhone, OPFS failed with `UnknownError: The operation failed for an unknown transient reason (e.g. out of memory).`, and every LFM3 test failed before its first weight. Now the weights come from the network. SD-Turbo calls it without `onError`, so its pages also go on without the cache. The full entry is "2026-12-01: Random codebook orders and a player" in `models/lfm3-omni/PROGRESS.md`.
 
+## 2026-12-01: The byte alphabet in engine-core
+
+Files added: `packages/engine-core/src/byte_level.rs`. Files changed: `packages/engine-core/src/lib.rs` and `models/sd-turbo/engine/src/tokenizer/bpe.rs`. `byte_symbols()`, the byte alphabet of byte-level byte pair encoding, moved from the SD-Turbo tokenizer to engine-core, because the LFM3 tokenizer uses it too. Its test moved with it, and also checks the newline (266, "Ċ"). `cargo test --release --lib` in `models/sd-turbo/engine`: `19 passed`; in `packages/engine-core`: `28 passed`. Clippy of SD-Turbo shows no warning in the tokenizer. The full entry is "2026-12-01: The tokenizer and the chat template" in `models/lfm3-omni/PROGRESS.md`.
+

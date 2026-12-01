@@ -2,6 +2,8 @@
 
 // Little-endian bytes to f32 values.
 pub mod bytes;
+// The byte alphabet of byte-level byte pair encoding, for the tokenizers.
+pub mod byte_level;
 // Size checks that many kernels share.
 pub mod checks;
 // The error type of every engine.

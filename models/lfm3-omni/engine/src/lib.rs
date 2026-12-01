@@ -24,6 +24,8 @@ mod language_model;
 // The word-by-word loop.
 mod generate;
 mod token_table;
+// tokenizer/: the text to token ids, and the prompt of the chat template.
+pub mod tokenizer;
 // stack.rs: a stack of layers without the sandwich norm, over a whole short sequence (audio encoder, depth decoder).
 mod stack;
 // speech/ is the speech input: the features and the audio encoder.
