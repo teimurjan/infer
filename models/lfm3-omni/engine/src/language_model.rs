@@ -2,12 +2,11 @@
 // scores of the token after the last new row. The memory of earlier tokens holds what the layers need from earlier runs.
 
 // Our GPU connection, kernels, our error type, buffers, and the weights.
-use engine_core::bytes::f32_from_le_bytes;
 use engine_core::dispatch::{BoundKernel, Dispatch};
 use engine_core::error::EngineError;
 use engine_core::gpu::Gpu;
 use engine_core::memory::GpuBuffer;
-use engine_core::weights::{GpuWeights, WeightSource};
+use engine_core::weights::GpuWeights;
 
 // The layers, their kinds, the copy kernel, the memory and the output layer.
 use crate::attention_layer::AttentionLayer;
@@ -15,7 +14,7 @@ use crate::config::{LAYER_KINDS, LayerKind};
 use crate::conv_layer::ConvLayer;
 use crate::kernels::{Target, bind_copy_rows};
 use crate::memory::Memory;
-use crate::output_layer::{OutputLayer, TOKEN_TABLE, read_scores};
+use crate::output_layer::{OutputLayer, read_scores};
 
 // One layer of either kind.
 enum Layer {
@@ -77,10 +76,4 @@ impl LanguageModel {
     pub async fn scores(&self, gpu: &Gpu) -> Result<Vec<f32>, EngineError> {
         read_scores(gpu, &self.scores, 0).await
     }
-}
-
-// The token rows of `ids` from the token table, on the CPU: [ids.len()][width].
-pub fn token_rows(table: &impl WeightSource, ids: &[u32]) -> Result<Vec<f32>, EngineError> {
-    let rows = ids.iter().map(|&id| table.read_row(TOKEN_TABLE, id as usize).map(|bytes| f32_from_le_bytes(&bytes)));
-    Ok(rows.collect::<Result<Vec<_>, EngineError>>()?.concat())
 }

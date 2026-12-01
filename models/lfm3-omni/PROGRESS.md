@@ -555,3 +555,76 @@ Deliberate-bug check: `layers_q4` exported with `--group 64` (780,498,944 bytes)
 What the time says: on the Mac, a word with 4-bit layers takes about 1.65 times as long as with float32 layers. The packed kernel computes 8 rows at a time, so with 1 row it unpacks every weight for 1 row only. My guess is that the unpacking costs more than the bytes it saves. Not measured: a profile of one word. Both times also hold the float32 output layer (1,048,576,000 bytes per word) and the read-back of 128000 scores. This is step 4 of the plan, the fast matrix-vector kernels.
 
 Not measured: the time per word on the iPhone. Next step: the token table at 4 bits, as one packed buffer, with the token rows unpacked on the GPU and the output layer as a packed matrix.
+
+## 2026-12-01: The token table at 4 bits
+
+The user asked for the next step: the token table at 4 bits. The table is also the output layer. Now every 2-D weight of the language model is 4-bit, with one scale per 32 values.
+
+A float32 table (1,048,576,000 bytes) does not fit one GPU buffer, so its rows were read on the CPU and the output layer ran in 8 chunks. The 4-bit table fits one buffer (131,072,000 bytes of words, under the 134,217,728 bytes of one binding). So its rows are unpacked on the GPU, and the browser will not need a second copy of the table in its memory.
+
+Files added:
+
+- `engine/src/kernels/token_rows.wgsl` and `token_rows.rs`: the rows of the packed table for the token ids of a run. Each value is integer x float16 scale in float32, the same value as `dequantize_groups` in Python.
+- `engine/src/token_table.rs`: `TokenTable`, the table as a float32 file on the CPU (`Float`) or packed on the GPU (`Packed`). `bind_rows` gives `TokenRows`: for `Float` the CPU writes each row, for `Packed` the CPU writes the ids and the kernel runs first in the submit of the model. An id past the table is an error. `token_rows` (CPU rows of a float32 file) moved here from `language_model.rs`.
+
+Files changed:
+
+- `engine/src/output_layer.rs`: `OutputLayer::new` takes a `TokenTable`. A float32 table is copied to the GPU in chunks, as before. A packed table is one part, used in place from the loaded weights, and runs on `linear_grouped.wgsl`.
+- `engine/src/generate.rs`: `Generator::new` takes a `TokenTable`. The token rows go through `TokenRows`. The model for one word is now bound at the start of `generate`, because its token rows borrow the buffer of the word row.
+- `engine/src/language_model.rs`, `engine/src/lib.rs`, `engine/tests/language_model.rs`, `engine/tests/generate.rs`: the new types. The 4-bit test loads `embed_q4.bin` to the GPU.
+- `python/dump_loop_golden.py`: with `--bits`, all 2-D weights are rounded, the table too. It prints whether the output layer shares the rounded table.
+
+Commands and outputs.
+
+`uv run python/export_weights.py embed_q4 embed --bits 4 --group 32`, in the model folder. Device: Mac Python. It took 3.1 s.
+
+```
+embed_q4: 2 weights, 147464192 bytes, 2-D weights at 4 bits, one scale per 32 values
+{'name': 'embed_tokens.weight', 'offset': 0, 'shape': [128000, 2048], 'dtype': 'int4'}
+{'name': 'embed_tokens.weight_scale', 'offset': 131072000, 'shape': [128000, 64], 'dtype': 'float16'}
+{'name': 'embedding_norm.weight', 'offset': 147456000, 'shape': [2048], 'dtype': 'float32'}
+```
+
+`uv run python/dump_loop_golden.py --bits 4 --group 32`, in the model folder. Device: Mac Python. It took 2 min 6.6 s. It replaced `golden/loop_q4` of the last entry, whose table was float32.
+
+```
+rounded 154 weights to 4 bits, one scale per 32 values
+output layer shares the rounded token table: True
+prompt tokens: 353
+answer ids (30): [41, 5373, 20, 6373, 7359, 6101, 12820, 708, 19317, 1428, 278, 25405, 309, 7315, 296, 278, 14725, 551, 4538, 310, 835, 20, 9423, 708, 3620, 44439, 310, 1204, 22, 124900]
+answer: "A slow, cool rise gives bread more flavor because the yeast and bacteria in the flour have longer to work, allowing more complex flavors to develop.<|im_end|>"
+official generate gives the same tokens: True
+golden/loop_q4: 3 tensors
+```
+
+The answer is the same as with the float32 table.
+
+`cargo test --release --test generate -- --nocapture --test-threads=1`, in `engine/`. Device: Mac native.
+
+```
+test float_answer_matches_pytorch_word_by_word ... loop: layers 284 tensors in 284 GPU buffers, 5866621952 bytes, largest buffer 62914560 bytes
+prompt tokens: 353, answer tokens: 24
+mean time per word after the prompt, on this machine: 92.1 ms
+largest score difference of all steps: 6.723404e-5
+same answer as PyTorch: true
+test four_bit_answer_matches_pytorch_word_by_word ... loop_q4: token table 3 tensors in 3 GPU buffers, 147464192 bytes, largest buffer 131072000 bytes
+loop_q4: layers 437 tensors in 437 GPU buffers, 826319872 bytes, largest buffer 7864320 bytes
+prompt tokens: 353, answer tokens: 30
+mean time per word after the prompt, on this machine: 165.7 ms
+largest score difference of all steps: 3.33786e-5
+same answer as PyTorch: true
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.98s
+```
+
+The weights of the language model on the GPU: 147,464,192 + 826,319,872 = 973,784,064 bytes. The largest buffer is the packed table, 131,072,000 bytes, under the iPhone limit of about 1073 MB for one buffer.
+
+Deliberate-bug checks in `token_rows.wgsl`, one at a time, with `cargo test --release --test generate four_bit -- --nocapture`:
+
+1. Every value takes the scale of group 0 (`let place = token * shape.groups;`): `largest score difference of all steps: 2.8923893e0`, `same answer as PyTorch: true`, test failed.
+2. The levels lose their sign, so 0b1111 is 15, not -1 (`extractBits` on the unsigned word): `largest score difference of all steps: 2.7868603e1`, `same answer as PyTorch: false`, test failed.
+
+Both bugs were then removed (`cmp` with the saved copy).
+
+`cargo test --release -- --nocapture --test-threads=1`, in `engine/`: 7 passed, 0 failed. The other tests print the numbers of the earlier entries, for example `next scores: largest difference from PyTorch 5.1498413e-5, best token 41176`. The time per word in this run: 92.4 ms (float32) and 160.4 ms (4 bits).
+
+Not measured: the time per word on the iPhone. The model does not run in a page yet. Next step: the LFM3 engine in WASM and a test page that answers the bread question in Safari, first on the Mac, then on the iPhone, with the memory and the time per word.

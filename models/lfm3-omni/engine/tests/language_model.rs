@@ -10,7 +10,7 @@ use engine_core::dispatch::encode_runs;
 use engine_core::gpu::Gpu;
 use engine_core::memory::MemoryCategory;
 use engine_core::weights::{WeightFile, load_to_gpu};
-use lfm3_engine::{LanguageModel, OutputLayer, token_rows};
+use lfm3_engine::{LanguageModel, OutputLayer, TokenTable, token_rows};
 
 // The token of "Paris", the first answer token of the golden run.
 const PARIS: usize = 41176;
@@ -40,7 +40,7 @@ fn language_model_matches_pytorch() {
         // The 24 layers, streamed into GPU buffers.
         let layers = load_to_gpu(&gpu, &model_folder().join("weights/layers.bin")).await.unwrap_or_else(|error| panic!("{error}. Run python/export_weights.py layers layers. first."));
         let hidden = gpu.storage_buffer_from("hidden", &rows, MemoryCategory::Activations);
-        let output = OutputLayer::new(&gpu, &table).unwrap_or_else(|error| panic!("{error}"));
+        let output = OutputLayer::new(&gpu, &TokenTable::Float(&table)).unwrap_or_else(|error| panic!("{error}"));
         let memory = prompt_memory(&gpu, ids.len() as u32);
         let model = LanguageModel::bind(&gpu, &layers, &output, &memory, ids.len() as u32, &hidden).unwrap_or_else(|error| panic!("{error}"));
         println!("dispatches: {}", model.dispatches().len());

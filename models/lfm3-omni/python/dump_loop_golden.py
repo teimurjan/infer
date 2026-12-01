@@ -8,8 +8,8 @@
 # The prompt is longer than 256 tokens, so the sliding attention layers must drop their oldest keys.
 # It saves the prompt ids, the greedy answer, and the scores of every step: step 0 comes from the prompt,
 # step i from answer token i - 1. The official generate must give the same answer, or the script stops.
-# With --bits, every 2-D weight of the 24 layers is rounded first, as export_weights.py packs it, and the set goes to
-# golden/loop_q<bits>. The token table stays float32.
+# With --bits, every 2-D weight of the language model is rounded first, as export_weights.py packs it, and the set goes to
+# golden/loop_q<bits>. That includes the token table, which is also the output layer.
 # Run it in the model folder: `uv run python/dump_loop_golden.py`, or `uv run python/dump_loop_golden.py --bits 4 --group 32`.
 
 # argparse reads the weight format. json writes the manifest.
@@ -63,7 +63,7 @@ CHAT = [
 # Read the weight format: float32, or the bits and the group of the packed layers.
 def read_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="The golden set of a word-by-word answer of LFM3-Omni-2B.")
-    parser.add_argument("--bits", type=int, choices=(4, 8), help="round every 2-D weight of the layers to this many bits")
+    parser.add_argument("--bits", type=int, choices=(4, 8), help="round every 2-D weight to this many bits")
     parser.add_argument("--group", type=int, default=32, help="values of a row that share one scale, with --bits")
     return parser.parse_args()
 
@@ -85,12 +85,13 @@ torch.set_grad_enabled(False)
 tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, revision=REVISION)
 model = AutoModelForMultimodalLM.from_pretrained(MODEL_ID, revision=REVISION, dtype=torch.float32, device_map="cpu", trust_remote_code=True).eval()
 language_model = model.model.language_model
-# Round the 2-D weights of the layers as export_weights.py packs them. The token table, which is also the output layer, stays.
+# Round the 2-D weights as export_weights.py packs them. The token table is one of them, and the output layer shares it.
 if arguments.bits is not None:
-    rounded = [(name, parameter) for name, parameter in language_model.named_parameters() if name.startswith("layers.") and parameter.dim() == 2]
+    rounded = [(name, parameter) for name, parameter in language_model.named_parameters() if parameter.dim() == 2]
     for name, parameter in rounded:
         parameter.copy_(fake_quantize(parameter, arguments.bits, arguments.group))
-    print(f"rounded {len(rounded)} weights of the layers to {arguments.bits} bits, one scale per {arguments.group} values")
+    print(f"rounded {len(rounded)} weights to {arguments.bits} bits, one scale per {arguments.group} values")
+    print(f"output layer shares the rounded token table: {model.lm_head.weight.data_ptr() == language_model.embed_tokens.weight.data_ptr()}")
 
 # The prompt ids.
 prompt = tokenizer.apply_chat_template(CHAT, tokenize=False, add_generation_prompt=True)

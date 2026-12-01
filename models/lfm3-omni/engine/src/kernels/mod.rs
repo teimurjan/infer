@@ -14,6 +14,8 @@ mod rope;
 mod attention;
 // copy_rows.rs: rows of one buffer into another, for the memory of keys and values and for the last row.
 mod copy_rows;
+// token_rows.rs: the rows of the packed token table for the token ids of a run.
+mod token_rows;
 
 pub use attention::{AttentionBuffers, AttentionShape, HEAD_DIM, bind_attention};
 pub use copy_rows::{Target, bind_copy_rows};
@@ -21,6 +23,7 @@ pub use rms_norm::{NormMode, bind_rms_norm};
 pub use rope::{RopeShape, RopeTables, bind_rope};
 pub use short_conv::{ConvBuffers, ConvShape, bind_short_conv};
 pub use swiglu::bind_swiglu;
+pub use token_rows::{PackedTable, bind_token_rows};
 
 // Invocations per workgroup of the element kernels. Their .wgsl files have @workgroup_size(256).
 const WORKGROUP_SIZE: u32 = 256;
