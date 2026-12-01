@@ -552,6 +552,6 @@ Deliberate-bug check: `layers_q4` exported with `--group 64` (780,498,944 bytes)
 
 `cargo test --release -- --nocapture --test-threads=1`, in `engine/`: 7 passed, 0 failed. The time per word was 89.3 ms (float32) and 153.2 ms (4 bits) in this run.
 
-What the time says: on the Mac, a word with 4-bit layers takes about 1.65 times as long as with float32 layers. The packed kernel computes 8 rows at a time, so with 1 row it unpacks every weight for 1 row only, and the unpacking costs more than the bytes it saves. Both times also hold the float32 output layer (1,048,576,000 bytes per word) and the read-back of 128000 scores. This is step 4 of the plan, the fast matrix-vector kernels.
+What the time says: on the Mac, a word with 4-bit layers takes about 1.65 times as long as with float32 layers. The packed kernel computes 8 rows at a time, so with 1 row it unpacks every weight for 1 row only. My guess is that the unpacking costs more than the bytes it saves. Not measured: a profile of one word. Both times also hold the float32 output layer (1,048,576,000 bytes per word) and the read-back of 128000 scores. This is step 4 of the plan, the fast matrix-vector kernels.
 
 Not measured: the time per word on the iPhone. Next step: the token table at 4 bits, as one packed buffer, with the token rows unpacked on the GPU and the output layer as a packed matrix.
