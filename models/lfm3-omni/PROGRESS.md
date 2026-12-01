@@ -1390,3 +1390,33 @@ Both bugs were then removed (`cmp` with the saved copies). The steps of the chec
 Listened to by the user on 2026-12-01 (`afplay models/lfm3-omni/golden/speech_out/engine_answer.wav`): it sounds the same as `answer.wav` of PyTorch.
 
 The engine now makes the whole spoken answer on the Mac: the frames (entry "The frames of a spoken answer") and their waveform. Not done: the two parts run in separate tests from golden inputs, not as one call. Not measured: the time of the codec. Not run on the iPhone. The speech output weights are float32 (679.4 MB). Next step: one call from the prompt to the waveform, then 8-bit weights and the iPhone.
+
+## 2026-12-01: From the prompt to the waveform in one path
+
+Step: the codec runs in timed submits, and one call, `decode_frames`, turns the frames into the waveform. The test `spoken_answer_matches_pytorch` (renamed from `speech_frames_match_pytorch`) runs the whole path: the prompt, the 30 frames of the float32 language model and the depth decoder, then the codec on the frames that the engine chose. It compares the waveform with the PyTorch waveform.
+
+Files changed:
+
+- `engine/src/speech/codec.rs`: `CodecDecoder::run` sends the 122 dispatches in submits of 40, each timed by `submit_within_limit`. `decode_frames(gpu, weights, frames)` binds the codec, writes the codes, runs it and reads the samples.
+- `engine/src/speech/mod.rs`: exports `decode_frames`.
+- `engine/tests/speech_out.rs`: the frame test goes on to the waveform and prints the times.
+
+`cargo test --release --test speech_out spoken -- --nocapture`, in `engine/`. Device: Mac native.
+
+```
+prompt tokens: 35, frames: 30 (PyTorch 30), ended: true
+hidden state of each frame: largest difference from PyTorch 1.0967255e-5 over 31 frames
+frames with the same 12 codes as PyTorch: 30 of 30
+waveform: 57600 samples (PyTorch 57600), largest difference from PyTorch 2.3245811e-6
+on this machine: prompt and frames 7247 ms (241.6 ms per frame), codec 237 ms, for 2.40 s of speech
+test spoken_answer_matches_pytorch ... ok
+```
+
+Deliberate-bug check: `decode_frames` without `codec.run`. The result was `largest difference from PyTorch 6.7245024e-1`, `codec 28 ms`, and the test failed. The bug was then removed (`cmp` with the saved copy).
+
+`cargo test --release -- --test-threads=1`, in `engine/`: `passed 20 failed 0 ignored 1`. Clippy prints the same 10 warning lines as before the step.
+
+Times on the Mac, float32: a frame takes 241.6 ms, and real-time speech needs 80 ms (12.5 frames per second). Each frame runs the language model once and the depth decoder 3 times, and reads the scores back to the CPU after each pass. The language model also computes the 128000 text scores, which a frame does not use. The codec takes 237 ms for 2.40 s of speech. These are Mac times with float32 weights, not iPhone times.
+
+Not done: 8-bit speech output weights (they are float32, 679.4 MB), the `codebook_embedding` sum on the GPU, a random codebook order for real use (the test takes the PyTorch orders), and the iPhone. Next step: 8-bit speech output weights, checked against a rounded golden set.
+

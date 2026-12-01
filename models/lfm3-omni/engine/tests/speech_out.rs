@@ -1,6 +1,7 @@
 // The speech output against the official PyTorch model: the depth decoder on the 3 passes of the first frame of
 // golden/speech_out, each with the hidden state of the frame, the codes known so far and the mask of the hidden ones,
-// and the whole row of frames with the float32 language model, in the codebook order of each frame.
+// the whole spoken answer with the float32 language model, in the codebook order of each frame, from the prompt to the
+// waveform of the codec, and the codec alone from the golden codes.
 // It needs `uv run python/dump_speech_out_golden.py` and `uv run python/export_speech_out.py`, and for the frames
 // weights/layers.bin and weights/embed.bin.
 
@@ -12,7 +13,7 @@ use common::{model_folder, run_and_compare};
 use engine_core::gpu::Gpu;
 use engine_core::memory::MemoryCategory;
 use engine_core::weights::{WeightFile, load_to_gpu};
-use lfm3_engine::speech::{CODEBOOKS, CODES, CodecDecoder, DepthDecoder};
+use lfm3_engine::speech::{CODEBOOKS, CODES, CodecDecoder, DepthDecoder, decode_frames};
 use lfm3_engine::{Generator, TokenTable};
 
 // The largest score difference we accept in a pass of the depth decoder.
@@ -90,7 +91,7 @@ fn depth_decoder_matches_pytorch() {
 }
 
 #[test]
-fn speech_frames_match_pytorch() {
+fn spoken_answer_matches_pytorch() {
     pollster::block_on(async {
         let gpu = Gpu::new().await.unwrap_or_else(|error| panic!("{error}"));
         let folder = model_folder().join("weights");
@@ -110,6 +111,7 @@ fn speech_frames_match_pytorch() {
         let slots = CODEBOOKS as usize;
         let mut hidden_differences = Vec::new();
         // The golden orders end with the end frame. A frame past them takes the order 0 to 11.
+        let started = std::time::Instant::now();
         let speech_answer = generator.speak(&gpu, &prompt, &depth, &frame_table, REPETITION_PENALTY, MAX_FRAMES, |frame| {
             std::array::from_fn(|index| orders.get(frame * slots + index).map_or(index as u32, |&order| order as u32))
         }, |frame, actual| {
@@ -118,15 +120,25 @@ fn speech_frames_match_pytorch() {
                 hidden_differences.push(actual.iter().zip(expected).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max));
             }
         }).await.unwrap_or_else(|error| panic!("{error}"));
+        let speak_seconds = started.elapsed().as_secs_f64();
+        // The waveform of the frames of the engine.
+        let started = std::time::Instant::now();
+        let audio = decode_frames(&gpu, &speech, &speech_answer.frames).await.unwrap_or_else(|error| panic!("{error}"));
+        let codec_seconds = started.elapsed().as_secs_f64();
+        let (waveform, _) = golden("waveform");
+        let waveform_difference = if audio.len() == waveform.len() { audio.iter().zip(&waveform).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max) } else { f32::INFINITY };
         let expected: Vec<[u32; 12]> = (0..codes_shape[0]).map(|frame| std::array::from_fn(|index| codes[frame * slots + index] as u32)).collect();
         let largest = hidden_differences.iter().copied().fold(0.0, f32::max);
         println!("prompt tokens: {}, frames: {} (PyTorch {}), ended: {}", prompt.len(), speech_answer.frames.len(), expected.len(), speech_answer.ended);
         println!("hidden state of each frame: largest difference from PyTorch {largest:e} over {} frames", hidden_differences.len());
         let same = speech_answer.frames.iter().zip(&expected).filter(|(a, b)| a == b).count();
         println!("frames with the same 12 codes as PyTorch: {same} of {}", expected.len());
+        println!("waveform: {} samples (PyTorch {}), largest difference from PyTorch {waveform_difference:e}", audio.len(), waveform.len());
+        println!("on this machine: prompt and frames {:.0} ms ({:.1} ms per frame), codec {:.0} ms, for {:.2} s of speech", speak_seconds * 1000.0, speak_seconds * 1000.0 / speech_answer.frames.len().max(1) as f64, codec_seconds * 1000.0, audio.len() as f64 / f64::from(OUTPUT_RATE));
         assert!(largest <= HIDDEN_TOLERANCE, "largest hidden difference {largest:e} is above {HIDDEN_TOLERANCE:e}");
         assert!(speech_answer.ended, "the speech must end with an end frame");
         assert_eq!(speech_answer.frames, expected, "the frames must be the PyTorch frames");
+        assert!(waveform_difference <= WAVEFORM_TOLERANCE, "largest waveform difference {waveform_difference:e} is above {WAVEFORM_TOLERANCE:e}");
     });
 }
 

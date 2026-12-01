@@ -10,6 +10,7 @@ use engine_core::error::EngineError;
 use engine_core::gpu::Gpu;
 use engine_core::layers::{LayerShape, LinearShape, bind_matrix_into};
 use engine_core::memory::{GpuBuffer, MemoryCategory};
+use engine_core::submit::submit_within_limit;
 use engine_core::weights::{GpuWeights, WeightBuffers};
 
 // The kernels of LFM3 and the shared stack of layers.
@@ -29,6 +30,8 @@ const HOP: u32 = 320;
 const TRIM: u32 = (FFT_SIZE - HOP) / 2;
 // The width of the LFM3 model (encoder_dim).
 const WIDTH: u32 = 512;
+// Dispatches per submit. Every submit must stay under the project limit on the iPhone.
+const DISPATCHES_PER_SUBMIT: usize = 40;
 
 // The layer types of lfm_config: sliding_attention in layers 2, 4 and 6, conv in the others.
 const ATTENTION_LAYERS: [bool; 8] = [false, false, true, false, true, false, true, false];
@@ -129,6 +132,14 @@ impl CodecDecoder {
         &self.dispatches
     }
 
+    // Run every dispatch, in timed submits of DISPATCHES_PER_SUBMIT dispatches. The GPU runs submits in order.
+    pub async fn run(&self, gpu: &Gpu) -> Result<(), EngineError> {
+        for (index, part) in self.dispatches.chunks(DISPATCHES_PER_SUBMIT).enumerate() {
+            submit_within_limit(gpu, &format!("codec part {index}"), part).await?;
+        }
+        Ok(())
+    }
+
     // The rows after from_quantizer, [frames][512].
     pub fn rows(&self) -> &GpuBuffer {
         &self.rows
@@ -143,6 +154,17 @@ impl CodecDecoder {
     pub fn audio(&self) -> &GpuBuffer {
         &self.audio
     }
+}
+
+// The waveform of `frames` (12 codes each), with the codec.* weights of `weights`: 1920 samples per frame at 24 kHz.
+pub async fn decode_frames(gpu: &Gpu, weights: &GpuWeights, frames: &[[u32; 12]]) -> Result<Vec<f32>, EngineError> {
+    if frames.is_empty() {
+        return Ok(Vec::new());
+    }
+    let codec = CodecDecoder::bind(gpu, weights, frames.len() as u32)?;
+    codec.write_codes(gpu, frames);
+    codec.run(gpu).await?;
+    gpu.read_f32(codec.audio()).await
 }
 
 // Tests run with `cargo test`.
