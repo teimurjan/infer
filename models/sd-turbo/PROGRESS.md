@@ -5684,3 +5684,42 @@ The new kernel was run on a phone with an unknown start temperature, and this on
 After the run, `linear.wgsl` was put back to commit 4237375 and `bun run build:wasm` made the engine again (`fn group_scale` in the .wasm).
 
 Next step: give the groups their own kernel, `linear_grouped.wgsl`, and put `linear.wgsl` back to the version of 63ce127, so that SD-Turbo runs the kernel of this run.
+
+## 2026-12-01: "Make 20" with the packed linear kernel back to one scale per row
+
+Commit 823c3bc gave the scale groups their own kernel (`linear_grouped.wgsl`) and put `linear.wgsl` back to commit 63ce127. The user ran the check after a rest, with `bun run build` of that commit in `engine/pkg` (`fn column_scale` and `fn group_scale` in the .wasm).
+
+Command: `bun run phone sd-turbo:make-20 --timeout 25`, run by the user. Device: iPhone, iOS 27.2.1. Events: `runs/20261201074829-sd-turbo-dev-test-make-20-8u8k.jsonl`.
+
+```
+make-20: image 1 of 20: 25.63 s; longest submit 76.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 2 of 20: 4.67 s; longest submit 86.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 3 of 20: 5.16 s; longest submit 164.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 4 of 20: 4.47 s; longest submit 92.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 5 of 20: 4.57 s; longest submit 93.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 6 of 20: 4.61 s; longest submit 94.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 7 of 20: 4.70 s; longest submit 95.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 8 of 20: 5.63 s; longest submit 130.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 9 of 20: 5.70 s; longest submit 130.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 10 of 20: 5.55 s; longest submit 123.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 11 of 20: 5.36 s; longest submit 123.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 12 of 20: 5.24 s; longest submit 121.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 13 of 20: 5.43 s; longest submit 124.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 14 of 20: 5.28 s; longest submit 121.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 15 of 20: 5.31 s; longest submit 120.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 16 of 20: 5.35 s; longest submit 124.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 17 of 20: 5.36 s; longest submit 123.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 18 of 20: 5.38 s; longest submit 129.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 19 of 20: 5.34 s; longest submit 130.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+make-20: image 20 of 20: 5.85 s; longest submit 143.0 ms; live 0 bytes; WASM memory 23855104 bytes; 1153 image bytes differ, by at most 1
+PASSED: 20 images in 124.86 s
+```
+
+Against the run with the kernel of 63ce127 (2026-11-30, 227.02 s) and with the kernel of 3230a0b (2026-11-30, 250.42 s):
+
+- Image 1 took 25.63 s, against 127.47 s: the weights came from the network in 21.86 s (text encoder 4.98 s, UNet 16.65 s, decoder 0.23 s), against about 120 s. The Mac was on another network (172.20.10.3). So the total is not comparable. Images 2 to 20 took 98.96 s here, against 99.32 s with the kernel of 63ce127 and 129.97 s with the kernel of 3230a0b (sums of the image times in the event files).
+- Images 8 to 20: 5.24 to 5.85 s, against 5.46 to 6.18 s and 6.95 to 8.08 s.
+- Longest submit 164 ms (image 3), the hot images 120 to 143 ms.
+- Every image: 1153 image bytes differ, by at most 1, the same as with the kernel of 63ce127.
+
+Conclusion: SD-Turbo runs as fast as before the kernel with scale groups.
