@@ -812,3 +812,32 @@ Files moved and added:
 The certificate check of the harness ran in a full phone run for the first time: `certificate: the certificate names 172.20.10.3, 127.0.0.1, but the Mac has 192.168.31.188, ... Making a new one.`, then `certificate: made for 192.168.31.188`, and the run passed.
 
 Found: the harness stops at the "done" event, so events that the page sent just before it can be lost. In `runs/20261201082141-lfm3-omni-dev-test-answer-w72g.jsonl`, events 11 to 13 of 17 are missing. Not fixed yet.
+
+## 2026-12-01: The harness waits for late events
+
+The user asked for the next step: the fix of the lost events (entry "Shared weight loading in packages/browser"). The page sends each event with `sendBeacon`, and beacons can arrive out of order. The harness stopped the server at the "done" event, so events that the page sent before "done" but that arrived after it were lost: events 11 to 13 of 17 in `runs/20261201082141-lfm3-omni-dev-test-answer-w72g.jsonl`.
+
+Files added: `packages/harness/src/event-gaps.ts`, with `missingBefore`, the event numbers below a number that did not arrive.
+
+Files changed: `packages/harness/src/run.ts`. `waitForDone` keeps the numbers (`seq`) of the events of the current page load, and clears them on a new "start". At "done", it finishes as soon as every earlier event arrived. After 5 s (`LATE_EVENTS_MS`), it finishes anyway and prints `events that did not arrive: ...`. `waitForDone` is exported, so a script can check it with the real server.
+
+`bun run typecheck`: exit code 0. `missingBefore` with the event numbers of the lost run (0 to 10 and 14 to 16, "done" at 17): `[11,12,13]`.
+
+A script (in the scratchpad, not in the repository) started the real server with `startServer({ lan: false })`, called `waitForDone`, and posted events to `/report`: "start" (0), a line (1), "done" (3), and line 2 one second later, or never. Device: Mac.
+
+```
+   0.0 s  page loaded
+   0.0 s  first line
+   0.0 s  PASSED: done before event 2
+   0.0 s  late line
+late-check-arrives: finished after 1.0 s, passed true
+   0.0 s  page loaded
+   0.0 s  first line
+   0.0 s  PASSED: done before event 2
+events that did not arrive: 2
+late-check-never: finished after 5.0 s, passed true
+```
+
+Deliberate-bug check: `finish(done.outcome)` right at "done", as before the fix. Output: `late-check-arrives: finished after 0.0 s` without the line "late line". The bug was then removed.
+
+The phone run after the fix: `bun run phone lfm3-omni:answer --timeout 20`, run by the user. Device: iPhone 16 Pro Max, iOS 27.2.1. Events: `runs/20261201091659-lfm3-omni-dev-test-answer-p0m9.jsonl`. `PASSED: same answer, largest score difference 3.91e-5, 205.3 ms per word`, prompt 3.09 s, longest submit 52.0 ms, all 18 events (0 to 17) in the file. "Done" arrived last in this run, so the phone run did not need the wait. The first try of this run stopped with `Could not create a session: Some devices were found, but could not be used:`, because the phone was locked.

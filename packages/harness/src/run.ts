@@ -6,12 +6,15 @@ import { join } from 'node:path';
 import type { Args } from './args.ts';
 import { runId } from './args.ts';
 import { findIphone } from './device.ts';
+import { missingBefore } from './event-gaps.ts';
 import { eventText } from './print.ts';
 import { startDriver, type Driver } from './safaridriver.ts';
 import { createSession, currentUrl, deleteSession, navigate } from './webdriver.ts';
 
 // How often the harness checks that the Safari window is still there.
 const SESSION_CHECK_MS = 15_000;
+// How long the harness waits after "done" for the events that the page sent before it.
+const LATE_EVENTS_MS = 5_000;
 
 export type Outcome = { passed: boolean; summary: string; file: string | null };
 
@@ -28,23 +31,47 @@ async function capabilities(mac: boolean): Promise<Record<string, unknown> | Err
 }
 
 // Wait for the "done" event of `run`, printing every event. Fail on the time limit, or when the Safari window is gone.
-function waitForDone(server: Running, driver: Driver, session: string, run: string, timeoutMs: number): Promise<Outcome> {
+export function waitForDone(server: Running, driver: Driver, session: string, run: string, timeoutMs: number): Promise<Outcome> {
     const file = join(RUNS, `${run}.jsonl`);
     return new Promise(resolve => {
         // How many times the page loaded. More than one means a reload, for example after iOS killed the tab.
         let loads = 0;
+        // The event numbers of this page load that arrived, and the outcome and number of its "done" event.
+        const received = new Set<number>();
+        let done: { outcome: Outcome; seq: number } | null = null;
+        // The time limit for the late events, once "done" arrived.
+        let late: ReturnType<typeof setTimeout> | undefined;
         const finish = (outcome: Outcome): void => {
             stopListening();
             clearTimeout(limit);
+            clearTimeout(late);
             clearInterval(check);
             resolve(outcome);
         };
+        // Finish when "done" and every event before it arrived.
+        const finishWhenComplete = (): void => {
+            if (done && missingBefore(received, done.seq).length === 0) finish(done.outcome);
+        };
         const stopListening = server.listen((event: RunEvent) => {
             if (event.run !== run) return;
-            if (event.kind === 'start') loads++;
+            // A new page load numbers its events from 0 again.
+            if (event.kind === 'start') {
+                loads++;
+                received.clear();
+            }
+            received.add(event.seq);
             const text = eventText(event, loads);
             if (text) console.log(text);
-            if (event.kind === 'done') finish({ passed: event.passed, summary: event.summary, file });
+            if (event.kind === 'done') {
+                done = { outcome: { passed: event.passed, summary: event.summary, file }, seq: event.seq };
+                // After the wait, finish anyway, and name the events that never came.
+                late = setTimeout(() => {
+                    if (!done) return;
+                    console.log(`events that did not arrive: ${missingBefore(received, done.seq).join(', ')}`);
+                    finish(done.outcome);
+                }, LATE_EVENTS_MS);
+            }
+            finishWhenComplete();
         });
         const limit = setTimeout(() => finish({ passed: false, summary: `no "done" after ${timeoutMs / 60_000} minutes`, file }), timeoutMs);
         const check = setInterval(async () => {
