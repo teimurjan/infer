@@ -1178,3 +1178,23 @@ What the numbers say:
 - The page reads the prompt ids from the golden set. A real conversation needs the tokenizer and the chat template in the page, and the recording from the microphone.
 
 Not measured: why the speech input takes 671 ms for 43 rows. It runs 7 timed submits, each waiting for the GPU, and the encoder matrices of 43 rows use `linear_grouped.wgsl`. A profile can tell. Next step: plan step 6, speech out: a golden set of one spoken answer, then the depth decoder.
+
+## 2026-12-01: The spoken question on the iPhone, second run
+
+The user ran the test again, on the iPhone hotspot (172.20.10.3). Command: `bun run phone lfm3-omni:speech --timeout 20`. Device: iPhone 16 Pro Max, iOS 27.2.1. Events: `runs/20261201110749-lfm3-omni-dev-test-speech-ogyn.jsonl`.
+
+```
+  22.9 s  speech: recording: 54101 samples, 3.38 s; prompt: 65 tokens
+  24.2 s  speech: features: 34.0 ms on the CPU; speech input: 155.0 ms on the GPU
+  24.2 s  speech: prompt: 872.0 ms; answer: 2 tokens [41176, 124900]; longest submit 39.0 ms
+  24.2 s  speech: first scores: largest difference from PyTorch 5.627e-5
+  24.2 s  speech: same answer as PyTorch: true
+  24.2 s  speech: GPU: peak 1389751560 bytes, live 1106189056 bytes; WASM memory 5767168 bytes
+PASSED: same answer, first scores within 5.63e-5, speech input 155 ms
+```
+
+Against the first run: the speech input took 155.0 ms against 671.0 ms. The features took 34.0 ms against 26.0 ms, the prompt 872.0 ms against 849.0 ms, and the answer, the scores and the memory are the same.
+
+The time of the speech input holds the bind of its kernels (`SpeechInput::bind`) and its 7 submits. The likely cause of the difference: in the first run, Safari compiled the shaders of the new kernels (`stride_conv`, `silu`, `transpose`, `add`, `layer_norm`, `gelu`, and the attention with a head size of 96) during the bind, and in the second run it took them from its shader cache. Not proved: the page does not time the bind and the submits apart.
+
+So for 3.38 s of speech, the answer starts about 34 + 155 + 872 = 1.06 s after the end of the question, once the shaders are compiled. The prompt of 65 tokens is now the largest part.
