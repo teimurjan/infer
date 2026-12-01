@@ -1230,4 +1230,4 @@ What the numbers say:
 - Speech out has 83.9M (depth decoder) + 49.6M (codebook embedding) + 73.6M (codec) = 207.0M parameters, 207.0 MB at 8 bits. With the 1,106.2 MB of the iPhone run of speech in, the weights would be 1,313.2 MB.
 - Each frame needs one pass of the language model and 3 passes of the depth decoder, 12.5 times per second.
 
-Not checked: whether the speech in `golden/speech_out/answer.wav` says the sentence. That needs a listener. Next step: the depth decoder in the engine, checked against the 3 calls of the first frame.
+Listened to by the user on 2026-12-01 (`afplay models/lfm3-omni/golden/speech_out/answer.wav`): it works, the recording says the sentence. The first try, `afplay golden/speech_out/answer.wav` in the repository folder, stopped with `Error: AudioFileOpen failed ('wht?')`, because that relative path is under `models/lfm3-omni/`. Next step: the depth decoder in the engine, checked against the 3 calls of the first frame.
