@@ -5,8 +5,8 @@
 # The block above tells `uv run` which Python and which packages this script needs.
 
 # Writes the weights of the speech input that the engine has so far to weights/speech_in.bin and weights/speech_in.json,
-# in float32: the 128 mel filters of the features, the downsampler of the audio encoder, and its 17 LFM2 layers with
-# their final norm.
+# in float32: the 128 mel filters of the features, the downsampler of the audio encoder, its 17 LFM2 layers with
+# their final norm, and the audio projector (as "projector.*").
 # Run it in the model folder: `uv run python/export_speech_in.py`.
 
 # Path builds file paths.
@@ -29,6 +29,9 @@ REVISION = "c01718a568e53ae936e6b5e1ff5ab2de7d7f388b"
 AUDIO_ENCODER = "model.audio_encoder."
 # The weights of this file, after that prefix: the downsampler and the LFM2 layers.
 PREFIXES = ("downsample.", "lfm.")
+# The weights of the audio projector, and their name in the file.
+AUDIO_PROJECTOR = "model.audio_projector."
+PROJECTOR = "projector."
 # The settings of the feature extractor in processor_config.json: a window of 400 samples, 128 bins, 16 kHz.
 N_FFT, MEL_BINS, SAMPLE_RATE = 400, 128, 16_000
 
@@ -54,6 +57,9 @@ def tensors(reader):
         # The checkpoint is bfloat16. Every bfloat16 value is exact in float32.
         values = reader.get_tensor(name).float().numpy().astype("<f4")
         yield name.removeprefix(AUDIO_ENCODER), values, list(values.shape), "float32"
+    for name in sorted(name for name in reader.keys() if name.startswith(AUDIO_PROJECTOR)):
+        values = reader.get_tensor(name).float().numpy().astype("<f4")
+        yield PROJECTOR + name.removeprefix(AUDIO_PROJECTOR), values, list(values.shape), "float32"
 
 
 source = hf_hub_download(MODEL_ID, "model.safetensors", revision=REVISION)

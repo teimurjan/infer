@@ -845,3 +845,7 @@ The phone run after the fix: `bun run phone lfm3-omni:answer --timeout 20`, run 
 ## 2026-12-01: A packed matrix-vector kernel in engine-core
 
 Files added: `packages/engine-core/src/layers/packed/matvec_grouped.wgsl` and `matvec.rs`. Files changed: `packages/engine-core/src/layers/packed/mod.rs`. A linear layer with 1 input row, 4-bit weights and one scale per 32 values runs on the new kernel. On the iPhone, an LFM3 word went from 205.2 ms to 50.3 ms. The full entry is "2026-12-01: A packed matrix-vector kernel for one row" in `models/lfm3-omni/PROGRESS.md`. SD-Turbo does not use the kernel, and its test numbers did not change.
+
+## 2026-12-01: The bytes of the weights under a name prefix
+
+Files changed: `packages/engine-core/src/weights/gpu_weights.rs`. `GpuWeights::bytes_of_prefix` adds the buffer sizes of the tensors whose name starts with a prefix. LFM3 uses it to put layers into submits by the bytes of weights they read. The full entry is "2026-12-01: The spoken question through the whole model" in `models/lfm3-omni/PROGRESS.md`.

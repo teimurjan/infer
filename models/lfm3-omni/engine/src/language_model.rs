@@ -22,12 +22,14 @@ enum Layer {
     Attention(AttentionLayer),
 }
 
-// Layers per submit. iOS loses the device when one submit runs near 0.5 s, so a run goes to the GPU in parts.
-const LAYERS_PER_SUBMIT: usize = 2;
+// The most weight bytes that the layers of one submit read. iOS loses the device when one submit runs near 0.5 s, so a
+// run goes to the GPU in parts. A 4-bit layer reads about 32 to 36 MB, so a submit holds 2 of them. A float32 layer reads
+// about 244 MB, so it has a submit of its own: with 2 of them, the submits on the Mac took up to 313 ms.
+const SUBMIT_WEIGHT_BYTES: u64 = 80_000_000;
 
 // The language model, bound for runs of `rows` new tokens.
 pub struct LanguageModel {
-    // The dispatches of each submit, in run order: LAYERS_PER_SUBMIT layers each, and the output layer in the last one.
+    // The dispatches of each submit, in run order: whole layers up to SUBMIT_WEIGHT_BYTES each, and the output layer in the last one.
     submits: Vec<Vec<Dispatch>>,
     // The layers and kernels that own the bind groups and buffers of the dispatches.
     _layers: Vec<Layer>,
@@ -56,11 +58,21 @@ impl LanguageModel {
         ];
         let scores = output.bind_scores(gpu, 1, &last_row)?;
         kernels.extend(scores.kernels);
-        // The dispatches of each layer, in groups of LAYERS_PER_SUBMIT layers.
-        let mut submits: Vec<Vec<Dispatch>> = bound.chunks(LAYERS_PER_SUBMIT).map(|group| group.iter().flat_map(|layer| match layer {
-            Layer::Conv(layer) => layer.dispatches(),
-            Layer::Attention(layer) => layer.dispatches(),
-        }).collect()).collect();
+        // The dispatches of each layer, in groups that read at most SUBMIT_WEIGHT_BYTES. A layer above it is a group alone.
+        let mut submits: Vec<Vec<Dispatch>> = Vec::new();
+        let mut group_bytes = 0;
+        for (index, layer) in bound.iter().enumerate() {
+            let bytes = layers.bytes_of_prefix(&format!("layers.{index}."));
+            if submits.is_empty() || group_bytes + bytes > SUBMIT_WEIGHT_BYTES {
+                submits.push(Vec::new());
+                group_bytes = 0;
+            }
+            group_bytes += bytes;
+            submits.last_mut().ok_or(EngineError::EmptyInput)?.extend(match layer {
+                Layer::Conv(layer) => layer.dispatches(),
+                Layer::Attention(layer) => layer.dispatches(),
+            });
+        }
         // The final norm and the output layer join the last group.
         submits.last_mut().ok_or(EngineError::EmptyInput)?.extend(kernels.iter().flat_map(|kernel| kernel.dispatches().iter().cloned()));
         Ok(Self { submits, _layers: bound, _kernels: kernels, last_hidden, _last_row: last_row, scores: scores.scores })

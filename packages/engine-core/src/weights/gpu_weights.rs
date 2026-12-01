@@ -50,6 +50,11 @@ impl GpuWeights {
         self.tensors.values().map(|tensor| tensor.buffer.size()).sum()
     }
 
+    // The bytes of the buffers whose tensor name starts with `prefix`, for example "layers.3." for one layer.
+    pub fn bytes_of_prefix(&self, prefix: &str) -> u64 {
+        self.tensors.iter().filter(|(name, _)| name.starts_with(prefix)).map(|(_, tensor)| tensor.buffer.size()).sum()
+    }
+
     // The size of the largest buffer. It must stay under the iPhone limit of about 1073 MB.
     pub fn largest_buffer(&self) -> u64 {
         self.tensors.values().map(|tensor| tensor.buffer.size()).max().unwrap_or(0)

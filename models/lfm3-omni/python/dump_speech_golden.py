@@ -7,7 +7,8 @@
 # The golden set of one spoken question, from the official PyTorch model on the CPU in float32.
 # The question is the one of golden/text, spoken by the macOS voice (`say`) at 16 kHz. The set holds every step of the
 # speech input: the waveform, the 128-bin features, the downsampler output, the input of each of the 17 encoder layers,
-# the encoder output, the projected audio rows that enter the language model, the prompt ids, and the greedy text answer.
+# the encoder output, the projected audio rows that enter the language model, the prompt ids, the scores of the first answer
+# token, and the greedy text answer.
 # Run it in the model folder on a Mac: `uv run python/dump_speech_golden.py`.
 
 # json writes the manifest. subprocess runs `say`. wave reads the 16-bit recording.
@@ -93,12 +94,22 @@ for hook in hooks:
 encoded, _ = encoder(features, mask.sum(-1))
 print(f"downsampled: {list(downsampled.shape)}, encoder layers: {len(layer_outputs)}, encoded: {list(encoded.shape)}, audio rows: {list(audio_rows.shape)}")
 
+# The scores of the first answer token: the audio rows take the places of the <|audio|> rows, as masked_scatter does in
+# Lfm3OmniModel.forward, then the language model and the output layer read the last row.
+language_model = model.model.language_model
+rows = language_model.embed_tokens(inputs["input_ids"])
+rows[inputs["input_ids"] == model.config.audio_token_id] = audio_rows
+next_scores = model.lm_head(language_model(inputs_embeds=rows).last_hidden_state[0, -1])
+print(f"next scores: best token {int(next_scores.argmax())}")
+
 # The greedy text answer, as the README asks for a spoken question.
 generated = model.generate(**inputs, generation_mode="text", do_sample=False, max_new_tokens=MAX_NEW_TOKENS)
 sequences = generated.sequences if hasattr(generated, "sequences") else generated
 answer = sequences[0, inputs["input_ids"].shape[1]:]
 print(f"answer ids ({answer.shape[0]}): {answer.tolist()}")
 print(f"answer: {json.dumps(processor.decode(answer))}")
+if int(next_scores.argmax()) != int(answer[0]):
+    raise SystemExit("the best token of the scores is not the first answer token")
 
 records = {
     "waveform": torch.from_numpy(waveform),
@@ -109,5 +120,6 @@ records = {
     "audio_rows": audio_rows,
     "prompt_ids": inputs["input_ids"][0].to(torch.int64),
     "answer_ids": answer.to(torch.int64),
+    "next_scores": next_scores,
 }
 save(records)

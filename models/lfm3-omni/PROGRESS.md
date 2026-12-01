@@ -1043,3 +1043,68 @@ Both bugs were then removed (`cmp` with the saved copy).
 `cargo test --release -- --nocapture --test-threads=1`, in `engine/`: the profile test failed in the copy benchmark before the profile, `copy: timed submit 17 submit with 256 runs took 250.8 ms, the limit is 250.0 ms`, as once in the entry "A packed matrix-vector kernel for one row" (921.7 ms). Its usual submits take about 92 ms. Run alone, the profile test passed (`seconds of the runs with the profiler: 0.343`), and so did `speech_in` (4 passed). Every other test file of the run passed. The spikes of the copy benchmark on the Mac are not explained. `bun run typecheck`: exit code 0 for every workspace. `cargo build --release` of SD-Turbo: no error.
 
 Not measured: the time of the encoder, on the Mac and the iPhone. The encoder weights are float32 (425 MB) in this check. Next step: the projector, then the spoken question through the whole model: the audio rows in the places of the `<|audio|>` tokens, and the answer "Paris".
+
+## 2026-12-01: The spoken question through the whole model
+
+The user asked for the next step: the projector, then the spoken question through the whole model.
+
+`Lfm3OmniProjector` is LayerNorm (768, eps 1e-5 of `nn.LayerNorm`), `linear_1` (768 to 2048, with bias), GELU (`nn.GELU()`, with erf), `linear_2` (2048 to 2048, with bias). `Lfm3OmniModel.forward` puts the projected rows in the places of the `<|audio|>` tokens with `masked_scatter`, without any scaling.
+
+Files added:
+
+- `engine/src/kernels/layer_norm.wgsl` and `.rs`: LayerNorm with weight and bias, one workgroup per row: the mean, then the biased variance, as torch.
+- `engine/src/kernels/gelu.wgsl` and `.rs`: GELU in place. WGSL has no erf, so erf is formula 7.1.26 of Abramowitz and Stegun, with an error of at most 1.5e-7.
+- `engine/src/speech/projector.rs`: `Projector`, the four steps above. The linear layers use `bind_matrix_into` of engine-core with their biases.
+- `engine/src/speech/mod.rs`: `AUDIO_TOKEN` = 125031 (`audio_token_id` of `config.json`).
+
+Files changed:
+
+- `engine/src/generate.rs`: `PromptInput`, the input of a prompt run: token ids, or rows that are on the GPU already. `read_prompt_with_audio` writes the token rows of the whole prompt, copies the audio rows over the rows of the `<|audio|>` tokens (`copy_buffer_to_buffer`), then runs the prompt from these rows, chunk by chunk, as `read_prompt` runs ids. The audio tokens must be one span of as many tokens as audio rows, or it is an error.
+- `engine/src/language_model.rs`: the layers of one submit read at most 80 MB of weights (`SUBMIT_WEIGHT_BYTES`), in place of 2 layers. A 4-bit layer reads 32.5 to 36.1 MB, so the 4-bit model keeps 12 submits of 2 layers, the same as on the iPhone. A float32 layer reads 230.9 to 255.9 MB, so each gets a submit of its own (24 submits).
+- `packages/engine-core/src/weights/gpu_weights.rs`: `bytes_of_prefix`, the bytes of the buffers of the tensors whose name starts with a prefix.
+- `python/export_speech_in.py`: also writes the 6 tensors of the projector as `projector.*`: `speech_in: 461217280 bytes`, 177 tensors.
+- `python/dump_speech_golden.py`: also saves `next_scores`, the scores of the first answer token, from the token rows with the audio rows in place of the `<|audio|>` rows, the language model and the output layer. The script stops if their best token is not the first answer token.
+- `engine/tests/speech_in.rs`: the projector from the golden `encoded` against `audio_rows`, and the whole question: the features of the golden recording, the downsampler, the encoder and the projector in one submit, then the float32 language model with `read_prompt_with_audio`, against `next_scores` and `answer_ids`.
+- `engine/tests/profile.rs`: `#[ignore]`, see below.
+
+`uv run python/dump_speech_golden.py`, in the model folder. Device: Mac Python. It took 28.7 s.
+
+```
+question: "What is the capital of France? Answer in one word.", 54101 samples, 3.38 s
+features: [1, 128, 337], valid frames 337; prompt ids: 65, audio tokens 43
+downsampled: [1, 43, 768], encoder layers: 17, encoded: [1, 43, 768], audio rows: [43, 2048]
+next scores: best token 41176
+answer ids (2): [41176, 124900]
+answer: "Paris<|im_end|>"
+golden/speech: 26 tensors
+```
+
+The recording, the features and every other golden tensor are the same as before: the earlier speech tests give the same numbers to the last digit.
+
+`cargo test --release --test speech_in -- --nocapture --test-threads=1`, in `engine/`. Device: Mac native. The lines of the new tests:
+
+```
+projector: largest difference from PyTorch 1.0728836e-6, largest value 0.9013422
+frames: 337, audio rows: 43, prompt tokens: 65
+next scores: largest difference from PyTorch 9.250641e-5, largest value 28.891844
+answer ids: [41176, 124900], PyTorch: [41176, 124900]
+```
+
+The spoken question gives "Paris" and the end token, as PyTorch, and the scores of the first answer token match within 9.25e-5.
+
+Deliberate-bug checks:
+
+1. The audio rows one position early (`first - 1`): `next scores: largest difference from PyTorch 2.9555721e0`, `answer ids: [41176, 124900]`, test failed on the score tolerance. The answer alone would not have caught it. The first try of this check stopped earlier, on the submit limit (`language model part 7: one submit took 278.1 ms`), and so did a second (`part 10: 257.3 ms`).
+2. No GELU in the projector: `projector: largest difference from PyTorch 1.1062779e1`, test failed.
+
+Both bugs were then removed (`cmp` with the saved copies).
+
+Failed first, the submit limit with 2 float32 layers per submit, in 4 of 7 runs of the whole question on the Mac: `language model part 7: one submit took 313.3 ms`, `278.1 ms`, `part 10: 257.3 ms`, `part 11: 252.3 ms`, `the limit is 250.0 ms`. That is the reason for `SUBMIT_WEIGHT_BYTES`. After it, the float32 loop test printed a longest submit of 131.1 ms and 166.5 ms in two runs.
+
+`cargo test --release -- --nocapture --test-threads=1`, in `engine/`, after the change of the submits. The first two runs stopped in the profile test, in its copy benchmark: `copy: timed submit 16 submit with 256 runs took 412.0 ms` and `timed submit 9 submit with 256 runs took 1076.6 ms`, so the files after it did not run. The profile test measures and checks no numbers, so it is now `#[ignore]`: `cargo test` skips it, and `cargo test --release --test profile -- --ignored --nocapture` runs it. Then two more runs: `passed 14 failed 0 ignored 1`, and in the next run `language model part 21: one submit took 265.2 ms, the limit is 250.0 ms`: one float32 layer alone, whose submits took up to 166.5 ms before. The profile test alone right after: `copy: timed submit 23 submit with 256 runs took 554.3 ms`.
+
+So the GPU of the Mac was slower at times during these runs. `pmset -g therm`: no thermal warning. `ps`: WindowServer (43.8% CPU), Chrome renderer processes (33.4% and less) and a Safari page process (19.7%) were busy. They share the GPU with the tests. Not proved that they caused the spikes. The submit limit is a rule of the iPhone, and on the Mac a test can fail on it while other programs use the GPU.
+
+The LFM3 numbers of this run, after the change of the attention kernel in the last entry: `next scores: largest difference from PyTorch 4.673004e-5, best token 41176` in the language model test (5.1498413e-5 before).
+
+Not measured: the speech input on the iPhone, and its time. The speech weights are still float32 (461 MB). The WASM engine is not rebuilt since the last two entries. Next step: the speech input in the page, with its weights at 8 bits, and the spoken question answered on the iPhone.

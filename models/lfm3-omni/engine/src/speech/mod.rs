@@ -6,7 +6,13 @@ mod features;
 mod downsampler;
 // encoder.rs: the 17 LFM2 layers of the audio encoder and its final norm.
 mod encoder;
+// projector.rs: the audio rows of the language model from the encoder rows.
+mod projector;
 
 pub use downsampler::Downsampler;
 pub use encoder::Encoder;
+pub use projector::Projector;
 pub use features::{MEL_BINS, MEL_FILTERS, frame_count, log_mel};
+
+// The token id of <|audio|>, the placeholder of one audio row in the prompt (audio_token_id in config.json).
+pub const AUDIO_TOKEN: u32 = 125031;

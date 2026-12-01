@@ -6,6 +6,7 @@
 use web_time::Instant;
 
 // Our GPU connection, the timed submit, our error type, buffers, and the weights.
+use engine_core::dispatch::encode_runs;
 use engine_core::error::EngineError;
 use engine_core::gpu::Gpu;
 use engine_core::memory::GpuBuffer;
@@ -22,6 +23,26 @@ use crate::token_table::{TokenRows, TokenTable};
 pub const STOP_IDS: [u32; 2] = [124900, 125014];
 // Prompt tokens per run. A run of all 353 prompt tokens would take seconds on the iPhone, so the prompt goes in parts.
 const PROMPT_CHUNK_ROWS: u32 = 32;
+// Bytes of one float32 value.
+const F32_BYTES: u64 = 4;
+
+// The input rows of a prompt: token ids, whose rows come from the token table, or rows that are on the GPU already,
+// [tokens][width], for a prompt with audio rows in it.
+#[derive(Clone, Copy)]
+pub enum PromptInput<'b> {
+    Ids(&'b [u32]),
+    Rows { rows: &'b wgpu::Buffer, count: u32 },
+}
+
+impl PromptInput<'_> {
+    // Tokens in the prompt.
+    fn len(&self) -> u32 {
+        match self {
+            Self::Ids(ids) => ids.len() as u32,
+            Self::Rows { count, .. } => *count,
+        }
+    }
+}
 
 // The model bound for runs of `rows` tokens, with the buffer of its token rows.
 struct Run<'a, S: WeightSource> {
@@ -40,12 +61,26 @@ impl<'a, S: WeightSource> Run<'a, S> {
         Ok(Self { rows, hidden, token_rows, model })
     }
 
-    // Run the tokens `ids` at positions `start` on, one timed submit per group of layers. The token rows go first.
-    async fn run(&self, gpu: &Gpu, memory: &Memory, ids: &[u32], start: u32) -> Result<(), EngineError> {
+    // Run prompt tokens `start` to `start + rows` of `input` (or the one word of `input`) at their positions, one timed
+    // submit per group of layers. Token rows from ids go first in the first submit. Rows of the GPU are copied in before.
+    async fn run(&self, gpu: &Gpu, memory: &Memory, input: PromptInput<'_>, start: u32) -> Result<(), EngineError> {
         memory.set_step(gpu, start, self.rows)?;
-        self.token_rows.write(gpu, ids, &self.hidden)?;
+        let token_dispatches = match input {
+            PromptInput::Ids(ids) => {
+                self.token_rows.write(gpu, ids, &self.hidden)?;
+                self.token_rows.dispatches()
+            }
+            PromptInput::Rows { rows, .. } => {
+                // The rows of this run, copied into the buffer that the model reads. The queue runs it before the submits below.
+                let row_bytes = self.hidden.size() / u64::from(self.rows);
+                let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                encoder.copy_buffer_to_buffer(rows, u64::from(start) * row_bytes, &self.hidden, 0, self.hidden.size());
+                gpu.queue.submit([encoder.finish()]);
+                &[]
+            }
+        };
         for (index, group) in self.model.submits().iter().enumerate() {
-            let first = if index == 0 { self.token_rows.dispatches() } else { &[] };
+            let first = if index == 0 { token_dispatches } else { &[] };
             submit_within_limit(gpu, &format!("language model part {index}"), &[first, group].concat()).await?;
         }
         Ok(())
@@ -86,16 +121,46 @@ impl<'a, S: WeightSource> Generator<'a, S> {
         Ok((answer, Timings { prompt_seconds, word_seconds }))
     }
 
-    // Run the prompt into the memory, in full chunks and then the rest. Returns the scores of the first answer token.
+    // Run the prompt of token ids into the memory. Returns the scores of the first answer token.
     pub async fn read_prompt(&self, gpu: &Gpu, prompt: &[u32]) -> Result<Vec<f32>, EngineError> {
-        let chunk = PROMPT_CHUNK_ROWS.min(prompt.len() as u32);
+        self.read_input(gpu, PromptInput::Ids(prompt)).await
+    }
+
+    // Run a prompt whose `<|audio|>` tokens (`audio_token`) take the rows of `audio` [audio_rows][width], in place of the
+    // rows of the token table, as masked_scatter in Lfm3OmniModel.forward. The audio tokens must be one span.
+    pub async fn read_prompt_with_audio(&self, gpu: &Gpu, prompt: &[u32], audio_token: u32, audio: &wgpu::Buffer, audio_rows: u32) -> Result<Vec<f32>, EngineError> {
+        let first = audio_span(prompt, audio_token, audio_rows)?;
+        // The rows of every prompt token, from the token table.
+        let count = prompt.len() as u32;
+        let rows = gpu.empty_storage_buffer("prompt rows", (count * self.output.width()) as usize);
+        let token_rows = self.table.bind_rows(gpu, count, &rows)?;
+        token_rows.write(gpu, prompt, &rows)?;
+        gpu.queue.submit([encode_runs(gpu, token_rows.dispatches(), 1)]);
+        // The audio rows over the rows of their placeholders.
+        let row_bytes = u64::from(self.output.width()) * F32_BYTES;
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_buffer_to_buffer(audio, 0, &rows, u64::from(first) * row_bytes, u64::from(audio_rows) * row_bytes);
+        gpu.queue.submit([encoder.finish()]);
+        self.read_input(gpu, PromptInput::Rows { rows: &rows, count }).await
+    }
+
+    // Run `input` into the memory, in full chunks and then the rest. Returns the scores of the first answer token.
+    async fn read_input(&self, gpu: &Gpu, input: PromptInput<'_>) -> Result<Vec<f32>, EngineError> {
+        let length = input.len();
+        let chunk = PROMPT_CHUNK_ROWS.min(length);
         let full = self.bind(gpu, chunk)?;
-        let rest = prompt.len() as u32 % chunk;
+        let rest = length % chunk;
         let last = if rest == 0 { None } else { Some(self.bind(gpu, rest)?) };
         let mut last_run = &full;
-        for (index, ids) in prompt.chunks(chunk as usize).enumerate() {
-            last_run = if ids.len() as u32 == chunk { &full } else { last.as_ref().ok_or(EngineError::EmptyInput)? };
-            last_run.run(gpu, &self.memory, ids, index as u32 * chunk).await?;
+        for start in (0..length).step_by(chunk as usize) {
+            let rows = chunk.min(length - start);
+            last_run = if rows == chunk { &full } else { last.as_ref().ok_or(EngineError::EmptyInput)? };
+            // The ids of this chunk, or the same buffer of rows, read from row `start`.
+            let part = match input {
+                PromptInput::Ids(ids) => PromptInput::Ids(&ids[start as usize..(start + rows) as usize]),
+                rows_input => rows_input,
+            };
+            last_run.run(gpu, &self.memory, part, start).await?;
         }
         last_run.model.scores(gpu).await
     }
@@ -115,7 +180,7 @@ impl<'a, S: WeightSource> Generator<'a, S> {
             }
             // The new token is at position start + step.
             let started = Instant::now();
-            word.run(gpu, &self.memory, &[token], start + step as u32).await?;
+            word.run(gpu, &self.memory, PromptInput::Ids(&[token]), start + step as u32).await?;
             scores = word.model.scores(gpu).await?;
             word_seconds.push(started.elapsed().as_secs_f64());
         }
@@ -126,6 +191,20 @@ impl<'a, S: WeightSource> Generator<'a, S> {
     fn bind(&self, gpu: &Gpu, rows: u32) -> Result<Run<'a, S>, EngineError> {
         Run::bind(gpu, self.layers, &self.table, &self.output, &self.memory, rows)
     }
+}
+
+// The first position of the `<|audio|>` tokens of `prompt`. They must be one span of `audio_rows` tokens.
+fn audio_span(prompt: &[u32], audio_token: u32, audio_rows: u32) -> Result<u32, EngineError> {
+    let positions: Vec<usize> = prompt.iter().enumerate().filter(|(_, id)| **id == audio_token).map(|(position, _)| position).collect();
+    if positions.len() != audio_rows as usize {
+        return Err(EngineError::TensorLength { tensor: "audio tokens of the prompt", actual: positions.len(), expected: audio_rows as usize });
+    }
+    let first = positions.first().copied().unwrap_or(0);
+    // One span: position i of the list is first + i.
+    if positions.iter().enumerate().any(|(index, &position)| position != first + index) {
+        return Err(EngineError::WeightLayout("the audio tokens of the prompt are not one span".to_string()));
+    }
+    Ok(first as u32)
 }
 
 // The token with the best score. The first one wins a tie, as torch.argmax does.
