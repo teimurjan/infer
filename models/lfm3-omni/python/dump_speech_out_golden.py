@@ -15,7 +15,7 @@
 # The codec loads in bfloat16 (its config.json), so the script turns it to float32 first, as the engine runs it, and keeps
 # two steps of its decoder: the rows after from_quantizer, and the output of its LFM3 model.
 # With --speech-bits and --text-bits, the model runs with rounded weights first, as the engine files hold them: the matrices
-# of the depth decoder and the codec decoder and the codebook embedding (export_speech_out.py), and every 2-D weight of the language model
+# and the code tables of the depth decoder, of the codec decoder, and the codebook embedding (export_speech_out.py), and every 2-D weight of the language model
 # (export_weights.py). That set goes to golden/speech_out_q<speech bits>_q<text bits>.
 # Run it in the model folder: `uv run python/dump_speech_out_golden.py`, or with `--speech-bits 8 --text-bits 4`.
 

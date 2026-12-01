@@ -13,7 +13,7 @@ use engine_core::memory::{GpuBuffer, MemoryCategory};
 use engine_core::weights::{GpuWeights, WeightBuffers};
 
 // The kernels of LFM3 and the shared stack of layers.
-use crate::kernels::{NormMode, SlotBuffers, bind_rms_norm, bind_slot_inputs, bind_slot_scores};
+use crate::kernels::{NormMode, SlotBuffers, bind_rms_norm, bind_slot_inputs, bind_slot_scores, code_tables};
 use crate::stack::{AttentionNames, Stack, StackSettings};
 
 // Codebooks of a frame, values of a slot, and codes of a codebook (config.json: num_codebooks, depth_config.hidden_size, codebook_size).
@@ -61,16 +61,21 @@ impl DepthDecoder {
         let normed = gpu.empty_storage_buffer("depth normed", (CODEBOOKS * WIDTH) as usize);
         let ones = gpu.storage_buffer_from("depth unit norm", &vec![1.0; WIDTH as usize], MemoryCategory::Weights);
         let scores = gpu.empty_storage_buffer("depth scores", (CODEBOOKS * CODES) as usize);
-        let tables = float("code_tables")?;
+        // The 12 code tables as one table [12 x 2017][1024], float32 or packed.
+        let tables = weights.matrix(gpu, "depth.code_tables")?;
+        if tables.shape[..] != [(CODEBOOKS * CODES) as usize, WIDTH as usize] {
+            return Err(EngineError::WeightShape { name: "depth.code_tables".to_string(), shape: tables.shape.clone(), expected: format!("[{}, {WIDTH}]", CODEBOOKS * CODES) });
+        }
+        let tables = code_tables(&tables.matrix, WIDTH)?;
         let shape = [CODEBOOKS, WIDTH, CODES];
         let mut kernels = vec![
             bind_matrix_into(gpu, &LayerShape::Linear(LinearShape { rows: 1, in_features, out_features: CODEBOOKS * WIDTH }), hidden, linear.matrix, float("depth_linear.bias")?.buffer.buffer(), &slots)?,
-            bind_slot_inputs(gpu, shape, &SlotBuffers { frame: &frame, mask_embedding: float("mask_embedding")?.buffer.buffer(), tables: tables.buffer.buffer(), slots: &slots })?,
+            bind_slot_inputs(gpu, shape, &SlotBuffers { frame: &frame, mask_embedding: float("mask_embedding")?.buffer.buffer(), tables: &tables, slots: &slots })?,
         ];
         let stack = Stack::bind(gpu, weights, &SETTINGS, CODEBOOKS, &slots, 0..ATTENTION_LAYERS.len(), true)?;
         kernels.extend([
             bind_rms_norm(gpu, CODEBOOKS, WIDTH, stack.output(), &ones, &normed, NormMode::Write)?,
-            bind_slot_scores(gpu, shape, &normed, float("code_norms")?.buffer.buffer(), tables.buffer.buffer(), &scores)?,
+            bind_slot_scores(gpu, shape, &normed, float("code_norms")?.buffer.buffer(), &tables, &scores)?,
         ]);
         let mut dispatches: Vec<Dispatch> = kernels[..2].iter().flat_map(|kernel| kernel.dispatches().iter().cloned()).collect();
         dispatches.extend(stack.dispatches().iter().cloned());

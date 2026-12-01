@@ -29,7 +29,9 @@ mod add;
 // layer_norm.rs and gelu.rs: the LayerNorm and the GELU of the audio projector.
 mod layer_norm;
 mod gelu;
-// slot_inputs.rs and slot_scores.rs: the input and the scores of the depth decoder over its 12 slots.
+// slot_inputs.rs and slot_scores.rs: the input and the scores of the depth decoder over its 12 slots, from the code
+// tables of code_tables.rs.
+mod code_tables;
 mod slot_inputs;
 mod slot_scores;
 // codec_kernels.rs: the row repeat, the spectrum, the inverse real FFT and the overlap-add of the codec waveform.
@@ -49,6 +51,7 @@ pub use transpose::bind_transpose;
 pub use add::bind_add;
 pub use layer_norm::bind_layer_norm;
 pub use gelu::bind_gelu;
+pub use code_tables::{CodeTables, code_tables};
 pub use slot_inputs::{SlotBuffers, bind_slot_inputs};
 pub use slot_scores::bind_slot_scores;
 pub use codec_kernels::{InverseRfftBuffers, bind_inverse_rfft, bind_overlap_add, bind_repeat_rows, bind_spectrum};

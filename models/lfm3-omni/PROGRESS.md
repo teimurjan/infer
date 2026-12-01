@@ -1524,3 +1524,63 @@ Memory of the phone files, by file size: `layers_q4` 826.3 MB, `embed_q4` 147.5 
 
 Next step: the code tables at 8 bits. Two kernels read them: `slot_inputs` (one row per codebook) and `slot_scores` (all 2017 rows of each codebook, like a linear layer).
 
+## 2026-12-01: The code tables at 8 bits
+
+Step: the 12 code tables of the depth decoder are packed at 8 bits. Two kernels read them: `slot_inputs` (the row of the code of each slot) and `slot_scores` (all 2017 rows of each codebook). Both kernels now read float32 tables (bits 0) or packed tables, so the float32 golden set still runs. Only the norms of the code tables, the biases and the convolution taps stay float32 in `speech_out_q8`.
+
+Files changed:
+
+- `engine/src/kernels/code_tables.rs` (new): the buffers and the format of the tables, from a float32 or a packed matrix. A float32 table binds its words again in the place of the scales. It checks that a scale group holds whole words.
+- `engine/src/kernels/slot_inputs.wgsl` and `.rs`: `table_value` reads one value of a float32 or a packed row.
+- `engine/src/kernels/slot_scores.wgsl` and `.rs`: the packed loop reads one word at a time, with one scale for the 4 values of the word.
+- `engine/src/speech/depth.rs`: the tables come from `weights.matrix`, with a check of the shape [24204, 1024].
+- `python/export_speech_out.py`: `depth.code_tables` is one 2-D table [12 x 2017][1024] (before: [12][2017][1024]), so it packs as a matrix. The float32 file keeps its size, 679362816 bytes.
+- `python/speech_out_format.py`: only `depth.code_norms` stays float32 among the tables. `dump_speech_out_golden.py` rounds the 12 tables too.
+
+`uv run python/export_speech_out.py --bits 8`, in the model folder: `speech_out_q8: 180702720 bytes, the matrices and the tables at 8 bits, one scale per 32 values`, 78 packed tensors.
+
+`uv run python/dump_speech_out_golden.py --speech-bits 8 --text-bits 4`. Device: Mac Python.
+
+```
+rounded 89 speech output weights to 8 bits and 154 language model weights to 4 bits, one scale per 32 values
+answer tokens: 36, the first: [125012, 125032, 125032]; frames: 34, 2.72 s; depth calls: 105; orders: 35
+codec rows: [34, 512], codec hidden: [204, 512]
+waveform: 65280 samples, 2.72 s at 24000 Hz, largest value 0.5404
+golden/speech_out_q8_q4: 11 tensors
+```
+
+The PyTorch count is 89 because it rounds the 12 tables one by one; the export joins them into one tensor (78 = 77 + 1).
+
+`cargo test --release --test speech_out -- --nocapture --test-threads=1`, in `engine/`. Device: Mac native.
+
+```
+depth pass 0: largest difference from PyTorch 2.193451e-5, largest value 15.165909
+depth pass 1: largest difference from PyTorch 4.386902e-5, largest value 25.39316
+depth pass 2: largest difference from PyTorch 4.196167e-5, largest value 31.362076
+test spoken_answer_at_low_bits_matches_pytorch ... prompt tokens: 35, frames: 34 (PyTorch 34), ended: true
+hidden state of each frame: largest difference from PyTorch 1.1563301e-5 over 35 frames
+frames with the same 12 codes as PyTorch: 34 of 34
+waveform: 65280 samples (PyTorch 65280), largest difference from PyTorch 1.4981255e-5
+test spoken_answer_matches_pytorch ... prompt tokens: 35, frames: 30 (PyTorch 30), ended: true
+frames with the same 12 codes as PyTorch: 30 of 30
+waveform: 57600 samples (PyTorch 57600), largest difference from PyTorch 2.3245811e-6
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 25.30s
+```
+
+The depth decoder test and the codec test use the float32 file, and give the same numbers as before the step.
+
+Times of the spoken answer tests on the Mac: the first run gave 239.6 ms per low-bit frame and 362.0 ms per float32 frame, with a load average of 10 to 13 on the Mac. Two more runs gave 78.4 and 79.8 ms per low-bit frame, and 155.6 and 166.3 ms per float32 frame.
+
+Deliberate-bug checks:
+
+1. `slot_scores` takes the first scale of a row for every word: `largest difference from PyTorch 3.3748727e0`, `0 of 34` frames, test failed.
+2. `slot_inputs` always takes the low scale of a scale word: `largest difference from PyTorch 3.4805598e0`, `0 of 34` frames, test failed. The first try of this check stopped earlier on `language model part 3: one submit took 1124.5 ms, the limit is 250.0 ms`, from the load of the Mac, so it ran again.
+
+Both bugs were then removed (`cmp` with the saved copies).
+
+`cargo test --release -- --test-threads=1`, in `engine/`: `passed 21 failed 0 ignored 1`. Clippy prints the same 10 warning lines as before the step.
+
+Memory of the phone files, by file size: `layers_q4` 826.3 MB, `embed_q4` 147.5 MB, `speech_in_q8` 132.4 MB and `speech_out_q8` 180.7 MB, 1286.9 MB in all, against the tab limit of about 1920 MB. Not measured on the iPhone.
+
+Next step: a WASM call that speaks an answer (`answerAudio`), and a page test on the Mac, then the iPhone.
+
