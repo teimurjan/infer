@@ -763,3 +763,7 @@ Files changed: `packages/harness/src/device.ts`. After the update to iOS 27.2.1,
 ## 2026-11-30: The packed linear kernel with scale groups is slower for SD-Turbo
 
 On the same iPhone with iOS 27.2.1, "Make 20" took 250.42 s with the kernel of commit 3230a0b and 227.02 s with the kernel before it, after a rest. The hot images took 6.95 to 7.38 s against 5.46 to 6.18 s. The full entry is "2026-11-30: \"Make 20\" with the packed linear kernel before scale groups" in `models/sd-turbo/PROGRESS.md`. Next step: a separate kernel for scale groups, and the old kernel back for one scale per row.
+
+## 2026-12-01: A separate packed linear kernel for scale groups
+
+Files changed: `packages/engine-core/src/layers/packed/linear.wgsl` (back to commit 63ce127), `linear_grouped.wgsl` (new), `mod.rs`. One scale per row takes the old kernel, more scales per row take the new one. The SD-Turbo test numbers on the Mac are those before 3230a0b again. The full entry is "2026-12-01: The kernel with scale groups gets its own file" in `models/lfm3-omni/PROGRESS.md`. Not measured on the iPhone.

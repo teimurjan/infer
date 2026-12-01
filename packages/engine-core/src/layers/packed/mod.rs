@@ -29,6 +29,7 @@ use crate::checks::{check_buffer, check_buffer_holds};
 
 // The WGSL source of each packed kernel, copied into the program when it compiles.
 const LINEAR_SHADER: &str = include_str!("linear.wgsl");
+const LINEAR_GROUPED_SHADER: &str = include_str!("linear_grouped.wgsl");
 const CONV1X1_SHADER: &str = include_str!("conv1x1.wgsl");
 const CONV3X3_SHADER: &str = include_str!("conv3x3.wgsl");
 const VECTOR_SHADER: &str = include_str!("vector.wgsl");
@@ -74,8 +75,10 @@ fn plan_packed(shape: &LayerShape, bits: WeightBits, groups: u32) -> Result<Pack
     let row_words = (row_values * bits.value() as usize).div_ceil(WORD_BITS);
     // The packed kernel, its label, its workgroups, and the fields that its Shape struct adds after bits and row_words.
     let (label, shader, workgroups, group_fields) = match shape {
-        // Matrix multiply plus bias. Its own grid, because each invocation takes 8 rows, not 4. Its Shape adds the vec4s of one group.
-        LayerShape::Linear(linear) => ("linear_packed", LINEAR_SHADER, linear_workgroups(linear), vec![group_vectors(linear.in_features, groups)?]),
+        // Matrix multiply plus bias, one scale per row. Its own grid, because each invocation takes 8 rows, not 4.
+        LayerShape::Linear(linear) if groups == 1 => ("linear_packed", LINEAR_SHADER, linear_workgroups(linear), Vec::new()),
+        // The same with more scales per row, in its own kernel. Its Shape adds the vec4s of one group.
+        LayerShape::Linear(linear) => ("linear_grouped_packed", LINEAR_GROUPED_SHADER, linear_workgroups(linear), vec![group_vectors(linear.in_features, groups)?]),
         // 1x1 convolution. Same grid as the float kernel. One scale per row only.
         LayerShape::Conv1x1(_) => ("conv1x1_packed", CONV1X1_SHADER, float_plan.workgroups, one_group(groups)?),
         // 3x3 convolution. Its own grid, because its workgroup has another shape. One scale per row only.

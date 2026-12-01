@@ -466,3 +466,32 @@ Both bugs were then removed.
 `uv run python/quant_eval.py` again, with the moved rounding code: the same six lines as the last entry, to the last digit (`4-bit, one scale per 32: 972.2 MB, mean KL 0.2154, largest KL 3.3354, same best token 79.3% of 377 positions`). It took 6 min 38 s. `uv run python/export_weights.py layer0 layers.0.` with the moved writer gave the same bytes as before (`cmp` of the .bin and .json files).
 
 Not measured: the speed of the new kernel, and the speed of SD-Turbo on the iPhone after the change. The packed linear layers of the SD-Turbo UNet run this kernel too, so `bun run phone sd-turbo:make-20` must be run again. Next step: export the whole language model in this format with `export_weights.py`, a golden answer from PyTorch with the same rounded weights, and the engine test of the word-by-word loop with it.
+
+## 2026-12-01: The kernel with scale groups gets its own file
+
+The user asked for the next step. "Make 20" of SD-Turbo took 250.42 s with the packed linear kernel of commit 3230a0b and 227.02 s with the kernel before it, on the same iPhone (`models/sd-turbo/PROGRESS.md`, 2026-11-30). So the groups now have their own kernel, and SD-Turbo runs its old one again.
+
+Files changed:
+
+- `packages/engine-core/src/layers/packed/linear_grouped.wgsl` (new): the kernel with scale groups of commit 3230a0b, with a new head comment.
+- `packages/engine-core/src/layers/packed/linear.wgsl`: back to commit 63ce127. `git diff 63ce127 --stat` of the file prints nothing.
+- `packages/engine-core/src/layers/packed/mod.rs`: a linear layer with one scale per row takes `linear.wgsl` and adds no Shape field. More scales per row take `linear_grouped.wgsl` and add `group_vectors`. Both use the same workgroup grid.
+
+Design choice: two WGSL files that share most of their lines. One file with the group loop made the SD-Turbo UNet slower on the iPhone, and WGSL has no way to include shared code.
+
+`cargo test --release --test unet_packed --test text --test packed_layers -- --nocapture --test-threads=1` in `models/sd-turbo/engine`. Device: Mac native. The numbers are those of the code before 3230a0b again:
+
+```
+unet_output: largest error 9.775161743164063e-6, mean error 8.534745274957345e-7, worst at [0, 1, 15, 7] (engine 3.0165648, golden 3.016555)
+up_block_2: largest error 4.8732757568359375e-4, mean error 2.196986306424939e-5, worst at [0, 504, 50, 25] (engine 2.0383363, golden 2.0388236)
+text_encoder: largest error 2.574920654296875e-5, mean error 2.4916817335410397e-6, worst at [0, 30, 267] (engine 10.42227, golden 10.422244)
+linear_q8: ... largest error 1.4305115e-6
+```
+
+`cargo test --release --test grouped_linear -- --nocapture` in `engine/`: the same four lines as the entry of 2026-11-26, largest `feed_forward.w2, 9 rows: largest difference from PyTorch 5.722046e-6`, `test result: ok`.
+
+Deliberate-bug check: every group reads the scale of group 0 (`let index = column * groups;` in `linear_grouped.wgsl`): `conv.in_proj, 1 rows: largest difference 2.5666244e0 is above 1e-4`, test failed. The bug was then removed.
+
+`cargo test --release -- --test-threads=1`: engine-core 27 passed in 2 test files, LFM3 6 passed in 7 files, SD-Turbo 36 passed in 15 files, 0 failed. `bun run build`: exit code 0 for every workspace. `strings models/sd-turbo/engine/pkg/engine_bg.wasm` shows `fn column_scale` and `fn group_scale`, so the WASM engine holds both kernels.
+
+Not measured on the iPhone: the SD-Turbo kernel source is the same as in the run of 227.02 s, so its speed is expected to be the same. A rest and `bun run phone sd-turbo:make-20 --timeout 25` can show it. Next step: export the whole language model at 4 bits with one scale per 32 values.
