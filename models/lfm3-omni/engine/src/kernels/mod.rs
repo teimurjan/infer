@@ -16,6 +16,12 @@ mod attention;
 mod copy_rows;
 // token_rows.rs: the rows of the packed token table for the token ids of a run.
 mod token_rows;
+// stride_conv.rs: the 3 x 3 convolutions with stride 2 of the speech downsampler.
+mod stride_conv;
+// silu.rs: SiLU in place.
+mod silu;
+// transpose.rs: a matrix [rows][columns] into [columns][rows].
+mod transpose;
 
 pub use attention::{AttentionBuffers, AttentionShape, HEAD_DIM, bind_attention};
 pub use copy_rows::{Target, bind_copy_rows};
@@ -24,6 +30,9 @@ pub use rope::{RopeShape, RopeTables, bind_rope};
 pub use short_conv::{ConvBuffers, ConvShape, bind_short_conv};
 pub use swiglu::bind_swiglu;
 pub use token_rows::{PackedTable, bind_token_rows};
+pub use stride_conv::{StrideConvShape, bind_stride_conv};
+pub use silu::bind_silu;
+pub use transpose::bind_transpose;
 
 // Invocations per workgroup of the element kernels. Their .wgsl files have @workgroup_size(256).
 const WORKGROUP_SIZE: u32 = 256;

@@ -24,6 +24,8 @@ mod language_model;
 // The word-by-word loop.
 mod generate;
 mod token_table;
+// speech/ is the speech input: the features and the audio encoder.
+pub mod speech;
 // web.rs is the entry point for the browser. It is only built for WASM.
 #[cfg(target_arch = "wasm32")]
 mod web;

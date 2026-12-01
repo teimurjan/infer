@@ -920,3 +920,62 @@ What the numbers say:
 - The recording depends on the voice of macOS, so it can differ on another Mac. The golden set keeps the recording, and the engine tests read it from there.
 
 Next step: the feature extraction and the downsampler in the engine, checked against `input_features` and `downsampled`.
+
+## 2026-12-01: The features and the downsampler of the speech input
+
+The user asked for the next step: the first parts of the speech input in the engine, checked against `golden/speech`.
+
+The official code, `feature_extraction_lfm3_omni.py`: the recording is padded with zeros to whole windows (`pad_length`), then `torch.stft` with `n_fft` 400, `hop_length` 160, `torch.hann_window(400)` (periodic) and `center=False`, the power `|X|^2`, the 128 mel filters of `mel_filter_bank` (slaney norm and scale), `log10`, a floor of -12, then `(x + 4) / 4`. The downsampler is in `modeling_lfm3_omni.py` (entry "The golden set of a spoken question").
+
+Files added:
+
+- `python/export_speech_in.py`: `weights/speech_in.bin` and `.json`, float32: `mel_filters` [201, 128], from the same `mel_filter_bank` call with the arguments of the feature extractor, and the 12 tensors `downsample.*` of the audio encoder.
+- `engine/src/speech/features.rs`: `frame_count` and `log_mel`, on the CPU in float64. The 201 frequency bins of each window are sums with a table of cos and sin, not a fast Fourier transform: 337 windows x 201 bins x 400 samples is 27 million multiply-adds. A unit test checks `frame_count` (54101 samples are 337 frames, as the golden set).
+- `engine/src/speech/downsampler.rs`: `Downsampler`, bound for a number of frames: `conv_in`, SiLU, `conv_mid`, `lin_mid`, SiLU, `conv_end`, `lin_end`, SiLU, a transpose, and `lin_out`. The engine runs one recording, so every frame is valid, and the padding mask of the official code changes nothing.
+- `engine/src/kernels/stride_conv.wgsl` and `.rs`: a 3 x 3 convolution with stride 2 and padding 1, one input channel for all (`conv_in`) or depthwise (`conv_mid`, `conv_end`). The 3 x 3 convolution of engine-core needs an output width that is a multiple of 4, and the time axis here has 169, 85 and 43 positions.
+- `engine/src/kernels/silu.wgsl` and `.rs`: SiLU in place. `engine/src/kernels/transpose.wgsl` and `.rs`: [rows][columns] into [columns][rows].
+- `engine/tests/speech_in.rs`: the features from `golden/speech/waveform` against `input_features`, and the downsampler from the golden `input_features` against `downsampled`, so each part is checked alone.
+
+Design choices:
+
+- The 1 x 1 convolutions `lin_mid` and `lin_end` use the conv1x1 kernel of engine-core: their 256 channels and their pixel counts (32 x 85 and 16 x 43) are multiples of 4.
+- `lin_out` is a 1 x 1 convolution over 43 positions, which is not a multiple of 4. The transpose turns the [4096][43] plane into one row of 4096 values per token, and the linear kernel of engine-core makes the 768 values. The output is then [43][768], one row per token, as the encoder reads it.
+
+`uv run python/export_speech_in.py`, in the model folder. Device: Mac Python.
+
+```
+speech_in: 13245952 bytes, float32
+mel_filters [201, 128]
+downsample.conv_end.bias [256]
+downsample.conv_end.weight [256, 1, 3, 3]
+downsample.conv_in.bias [256]
+downsample.conv_in.weight [256, 1, 3, 3]
+downsample.conv_mid.bias [256]
+downsample.conv_mid.weight [256, 1, 3, 3]
+downsample.lin_end.bias [256]
+downsample.lin_end.weight [256, 256, 1, 1]
+downsample.lin_mid.bias [256]
+downsample.lin_mid.weight [256, 256, 1, 1]
+downsample.lin_out.bias [768]
+downsample.lin_out.weight [768, 4096, 1]
+```
+
+`cargo test --release --test speech_in -- --nocapture --test-threads=1`, in `engine/`. Device: Mac native.
+
+```
+downsampler: largest difference from PyTorch 2.2053719e-6, largest value 0.46082345
+test features_match_pytorch ... samples: 54101, frames: 337 (golden [128, 337])
+features: largest difference from PyTorch 5.185604e-5, largest value 1.7577288
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+```
+
+The first version of the test had comments with guessed largest values (2.4 for the features, 10 for the downsampler) and a tolerance of 1e-3 for the downsampler. The comments now give the measured values, and the downsampler tolerance is 1e-4, 45 times the measured difference. The features keep 1e-4, about 2 times the measured difference.
+
+Deliberate-bug checks, one at a time:
+
+1. A symmetric Hann window (`/ (N_FFT - 1)`) in place of the periodic one: `features: largest difference from PyTorch 2.4138814e-1`, test failed.
+2. `conv_mid` reads input channel 0 for every channel (`depthwise: false`): `downsampler: largest difference from PyTorch 2.846543e-1`, test failed.
+
+Both bugs were then removed (`cmp` with the saved copies). `cargo test --release -- --nocapture --test-threads=1`, in `engine/`: 11 passed, 0 failed.
+
+Not measured: the time of the features on the CPU, natively and in WASM. Not run on the iPhone. Next step: the 17 layers of the encoder and its final norm, checked against `encoder_hidden_*` and `encoded`.
