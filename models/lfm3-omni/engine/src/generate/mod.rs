@@ -229,7 +229,7 @@ mod speak;
 mod frame_table;
 pub use frame_table::FrameTable;
 
-pub use speak::{AUDIO_EOS, Speech};
+pub use speak::{AUDIO_EOS, Speaker, Speech};
 
 // The token with the best score. The first one wins a tie, as torch.argmax does.
 fn best(scores: &[f32]) -> u32 {

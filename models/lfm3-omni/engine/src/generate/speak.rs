@@ -10,8 +10,10 @@ use engine_core::gpu::Gpu;
 use engine_core::submit::submit_within_limit;
 use engine_core::weights::WeightSource;
 
-// The generator, its input rows, the table of the next input, and the depth decoder.
-use super::{FrameTable, Generator, PromptInput};
+// The generator, its runs and input rows, the table of the next input, and the depth decoder.
+use super::frame_table::FrameRows;
+use super::{FrameTable, Generator, PromptInput, Run};
+use engine_core::memory::GpuBuffer;
 use crate::speech::{CODES, DepthDecoder};
 
 // The code of the end frame (audio_eos_code in config.json).
@@ -29,32 +31,73 @@ pub struct Speech {
     pub ended: bool,
 }
 
+// A spoken answer that goes one frame at a time, so the caller can do other work between frames, such as the codec of
+// the frames so far. Generator::speak runs it to the end.
+pub struct Speaker<'g, 'a, S: WeightSource, T: WeightSource> {
+    generator: &'g Generator<'a, S>,
+    depth: &'g DepthDecoder,
+    // The run of one new row, and the row: the sum of the 12 code rows of the last frame.
+    word: Run<'a, S>,
+    row: GpuBuffer,
+    frame_rows: FrameRows<'g, T>,
+    prompt_length: usize,
+    repetition_penalty: f32,
+    frames: Vec<[u32; 12]>,
+    ended: bool,
+}
+
+impl<'g, 'a, S: WeightSource, T: WeightSource> Speaker<'g, 'a, S, T> {
+    // Read `prompt` (which ends with <|audio_start|>). `depth` must be bound to `generator.last_hidden()`. `frame_table`
+    // holds the codebook embedding.
+    pub async fn start(generator: &'g Generator<'a, S>, gpu: &Gpu, prompt: &[u32], depth: &'g DepthDecoder, frame_table: FrameTable<'g, T>, repetition_penalty: f32) -> Result<Self, EngineError> {
+        generator.read_prompt(gpu, prompt).await?;
+        let word = generator.bind(gpu, 1)?;
+        let width = generator.output.width();
+        let row = gpu.empty_storage_buffer("frame row", width as usize);
+        let frame_rows = frame_table.bind_rows(gpu, width, &row)?;
+        Ok(Self { generator, depth, word, row, frame_rows, prompt_length: prompt.len(), repetition_penalty, frames: Vec::new(), ended: false })
+    }
+
+    // The 12 codes of the next frame, revealed in `order`, or None if the model gave the end frame. After the end, None.
+    pub async fn next(&mut self, gpu: &Gpu, order: &[u32; 12]) -> Result<Option<[u32; 12]>, EngineError> {
+        if self.ended {
+            return Ok(None);
+        }
+        let history = &self.frames[self.frames.len().saturating_sub(REPETITION_WINDOW)..];
+        let codes = sample_frame(gpu, self.depth, order, history, self.repetition_penalty).await?;
+        if codes.contains(&AUDIO_EOS) {
+            self.ended = true;
+            return Ok(None);
+        }
+        self.frames.push(codes);
+        // The next input: the sum of the rows of the 12 codes, at the position after the prompt and the earlier frames.
+        self.frame_rows.write(gpu, &codes, &self.row).await?;
+        let position = (self.prompt_length + self.frames.len() - 1) as u32;
+        self.word.run(gpu, &self.generator.memory, PromptInput::Rows { rows: &self.row, count: 1, first: 0 }, position).await?;
+        self.generator.keep_last_hidden(gpu, &self.word);
+        Ok(Some(codes))
+    }
+
+    // The frames so far, and whether the speech ended.
+    pub fn into_speech(self) -> Speech {
+        Speech { frames: self.frames, ended: self.ended }
+    }
+}
+
 impl<'a, S: WeightSource> Generator<'a, S> {
     // Speak the answer to `prompt` (which ends with <|audio_start|>), with up to `max_frames` frames. `depth` must be bound
     // to `last_hidden()`. `frame_table` holds the codebook embedding. `order_of(frame)` gives the order of the 12 codebooks
     // of a frame. `on_frame(frame, hidden)` sees the hidden state that each frame starts from.
+    #[allow(clippy::too_many_arguments)]
     pub async fn speak<T: WeightSource>(&self, gpu: &Gpu, prompt: &[u32], depth: &DepthDecoder, frame_table: FrameTable<'_, T>, repetition_penalty: f32, max_frames: usize, mut order_of: impl FnMut(usize) -> [u32; 12], mut on_frame: impl FnMut(usize, &[f32])) -> Result<Speech, EngineError> {
-        self.read_prompt(gpu, prompt).await?;
-        let word = self.bind(gpu, 1)?;
-        let width = self.output.width();
-        let row = gpu.empty_storage_buffer("frame row", width as usize);
-        let frame_rows = frame_table.bind_rows(gpu, width, &row)?;
-        let mut frames: Vec<[u32; 12]> = Vec::new();
+        let mut speaker = Speaker::start(self, gpu, prompt, depth, frame_table, repetition_penalty).await?;
         for frame in 0..max_frames {
             on_frame(frame, &gpu.read_f32(&self.last_hidden).await?);
-            let order = order_of(frame);
-            let history = &frames[frames.len().saturating_sub(REPETITION_WINDOW)..];
-            let codes = sample_frame(gpu, depth, &order, history, repetition_penalty).await?;
-            if codes.contains(&AUDIO_EOS) {
-                return Ok(Speech { frames, ended: true });
+            if speaker.next(gpu, &order_of(frame)).await?.is_none() {
+                break;
             }
-            frames.push(codes);
-            // The next input: the sum of the rows of the 12 codes, at the position after the prompt and the earlier frames.
-            frame_rows.write(gpu, &codes, &row).await?;
-            word.run(gpu, &self.memory, PromptInput::Rows { rows: &row, count: 1, first: 0 }, (prompt.len() + frame) as u32).await?;
-            self.keep_last_hidden(gpu, &word);
         }
-        Ok(Speech { frames, ended: false })
+        Ok(speaker.into_speech())
     }
 }
 

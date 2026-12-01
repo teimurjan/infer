@@ -1847,3 +1847,45 @@ Both bugs were then removed (`cmp` with the saved copies). A unit test checks th
 
 Not done: the page does not call the stream yet. Next step: `answerAudio` gives the chunks to the page while the frames are made, and the page plays them one after the other.
 
+## 2026-12-01: Playback while the frames are made
+
+Step: the page plays the spoken answer while the engine makes it. `answerAudio` runs the codec stream every few frames and hands each chunk of samples to the page at once, and the page plays the chunks one after the other with Web Audio.
+
+Files changed:
+
+- `engine/src/generate/speak.rs`: `Speaker`, a spoken answer one frame at a time: `Speaker::start` reads the prompt, `next(gpu, order)` gives the 12 codes of the next frame or None at the end frame. `Generator::speak` is now a loop over it, so the native tests check it. The page path does not read the hidden state back per frame; `speak` still does, for the tests.
+- `engine/src/web/speak.rs`: `answerAudio(..., maxFrames, firstChunk, chunk, onChunk)`. The codec decodes the first `firstChunk` frames, then every `chunk` frames, and `onChunk(samples)` gets each chunk. `SpokenAnswer.chunkSeconds` holds when each chunk was ready.
+- `client/playback.ts` (new): `streamPlayer()` plays chunks back to back with Web Audio (24 kHz buffers, the first one 50 ms after it arrives), and counts the silences by the clock of the page: a chunk that arrives after the sound before it ended. The count works without sound too, for harness runs.
+- `client/tests/streamed-speech.ts` (new): speaks a sentence of 7 s and reports the first sound and the silences. It passes if the answer has the form of `random-speech` and came in more than one chunk.
+- `client/tests/speak.ts`: chunks of 4 frames, and at most 200 frames (16 s). `spoken-answer.ts`, `random-speech.ts` and `typed-speech.ts` use the stream too.
+
+`cargo test --release --test speech_out spoken -- --nocapture --test-threads=1`, in `engine/`, after the split into `Speaker`: the same lines as before (`frames with the same 12 codes as PyTorch: 34 of 34` and `30 of 30`, waveform within 1.4981255e-5 and 2.3245811e-6).
+
+Device: Mac Chrome 158, on `bun run serve`, with the run buttons. Events: `runs/manual-1796146279590-opo18q.jsonl` and `runs/manual-1796146533428-on711d.jsonl`.
+
+`spoken-answer`, the golden orders, the waveform from 5 chunks (4, 8, 8, 8 and 6 frames):
+
+```
+spoken-answer: frames: 34, ended: true; same codes as PyTorch: true
+spoken-answer: prompt: 507.1 ms; frames: 1946.4 ms, 55.6 ms per frame (real time: 80 ms); codec: 140.1 ms in 5 chunks; longest submit 26.1 ms
+spoken-answer: PASSED: same codes, waveform within 1.21e-5, 56 ms per frame
+```
+
+The first `streamed-speech` run had chunks of 4 frames, then 8, and at most 64 frames. It failed: `frames: 64, ended: false`, the sentence is longer than 5.12 s. It also had `silences: 1, 181 ms in all`: the first chunk (320 ms of sound) ended before the next 8 frames were ready (chunks at 699 and 1178 ms). With chunks of 4 frames and at most 200 frames:
+
+```
+streamed-speech: sentence: 53 ids
+streamed-speech: frames: 90, ended: true; waveform: 172800 samples, 7.20 s, finite: true
+streamed-speech: prompt: 413.6 ms; frames: 4923.3 ms, 54.1 ms per frame (real time: 80 ms); codec: 361.4 ms in 23 chunks; longest submit 25.4 ms
+streamed-speech: chunks ready at (ms from the call): 711, 950, 1180, 1405, 1630, 1857, 2084, 2310, 2536, 2765, 2993, 3221, 3451, 3677, 3906, 4136, 4362, 4590, 4821, 5052, 5281, 5509, 5698
+streamed-speech: GPU: peak 1459773172 bytes, live 1154485648 bytes
+streamed-speech: first sound ready 719 ms after the call; 23 chunks; silences: 0, 0 ms in all; audio: running
+streamed-speech: PASSED: first sound after 719 ms, 7.20 s of speech, 0 silences (0 ms)
+```
+
+In Mac Chrome, a chunk of 4 frames (320 ms of sound) was ready about every 228 ms, and the codec took 15.7 ms per chunk. The audio context ran, so the sound played. The GPU peak, 1459.8 MB, is 47.7 MB above the run of the 2.7 s sentence: the longer answer and the stream memory of 200 frames.
+
+`cargo test --release --no-fail-fast -- --test-threads=1`, in `engine/`: `passed 28 failed 0 ignored 1`. Clippy: no new warning. `bun run typecheck`, the site and WASM builds: no errors.
+
+On the iPhone a frame took 74.3 ms, against 80 ms of real time, so 4 frames leave 23 ms for the codec chunk. Not run on the iPhone yet. Next: `bun run phone lfm3-omni:streamed-speech` for the numbers, then the page by hand to listen.
+
