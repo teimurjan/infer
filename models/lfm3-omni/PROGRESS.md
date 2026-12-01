@@ -1387,4 +1387,6 @@ Both bugs were then removed (`cmp` with the saved copies). The steps of the chec
 
 `cargo test --release -- --nocapture --test-threads=1`, in `engine/`: `passed 20 failed 0 ignored 1`.
 
+Listened to by the user on 2026-12-01 (`afplay models/lfm3-omni/golden/speech_out/engine_answer.wav`): it sounds the same as `answer.wav` of PyTorch.
+
 The engine now makes the whole spoken answer on the Mac: the frames (entry "The frames of a spoken answer") and their waveform. Not done: the two parts run in separate tests from golden inputs, not as one call. Not measured: the time of the codec. Not run on the iPhone. The speech output weights are float32 (679.4 MB). Next step: one call from the prompt to the waveform, then 8-bit weights and the iPhone.
