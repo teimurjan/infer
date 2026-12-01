@@ -1666,5 +1666,18 @@ random-speech: GPU: peak 1412070700 bytes, live 1154485648 bytes; WASM memory 38
 random-speech: PASSED: 32 frames, ended, 78 ms per frame; tap play to listen
 ```
 
-A screenshot showed the player under the test, with 0:02 of sound. Not listened to yet. Not run on the iPhone. Next step: the user runs `bun run phone lfm3-omni:random-speech`, taps play on the phone, and says if the sentence sounds right.
+A screenshot showed the player under the test, with 0:02 of sound.
+
+`bun run phone lfm3-omni:random-speech`, run by the user. Device: iPhone 16 Pro Max, iOS 27.2.1. Events: `runs/20261201162538-lfm3-omni-dev-test-random-speech-yxyw.jsonl`.
+
+```
+random-speech: prompt: 35 tokens; first order: [8, 4, 9, 3, 5, 2, 10, 7, 11, 6, 1, 0]
+random-speech: waveform: 61440 samples, 2.56 s; finite: true; largest value 0.3887
+random-speech: frames: 32 (PyTorch with its orders: 34), ended: true
+random-speech: prompt: 1115.0 ms; frames: 2382.0 ms, 72.2 ms per frame (real time: 80 ms); codec: 131.0 ms; longest submit 95.0 ms
+random-speech: GPU: peak 1412070700 bytes, live 1154485648 bytes; WASM memory 4128768 bytes
+PASSED: 32 frames, ended, 72 ms per frame; tap play to listen
+```
+
+The harness ends its Safari session when the test is done, so the player of a harness run cannot be played on the phone. To listen, the page must be opened by hand on `bun run serve:lan`. Not listened to yet.
 
