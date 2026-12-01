@@ -767,3 +767,32 @@ On the same iPhone with iOS 27.2.1, "Make 20" took 250.42 s with the kernel of c
 ## 2026-12-01: A separate packed linear kernel for scale groups
 
 Files changed: `packages/engine-core/src/layers/packed/linear.wgsl` (back to commit 63ce127), `linear_grouped.wgsl` (new), `mod.rs`. One scale per row takes the old kernel, more scales per row take the new one. The SD-Turbo test numbers on the Mac are those before 3230a0b again. The full entry is "2026-12-01: The kernel with scale groups gets its own file" in `models/lfm3-omni/PROGRESS.md`. Not measured on the iPhone.
+
+## 2026-12-01: The phone run makes the certificate by itself
+
+The user asked for a check of the certificate when `bun run phone` starts. The run had stopped with `the certificate names 10.120.1.239, 127.0.0.1, but the Mac has 172.20.10.3, 192.168.64.1, 100.124.252.28: make a new certificate with: bun run cert`, the fourth such stop since 2026-11-24. The old check ran inside the server start, after the phone and the Safari capabilities, and only said what to run.
+
+Files added:
+
+- `packages/server/src/make-cert.ts`: `makeCert`, the mkcert call of `cert.ts`, as a function that returns an error instead of ending the process.
+- `packages/harness/src/cert.ts`: `ensureCert`. It loads the certificate with `loadTls`. If the file is missing or names another address, it prints the reason, makes a new certificate with `makeCert`, and loads it again.
+
+Files changed:
+
+- `packages/server/src/cert.ts`: `bun run cert` calls `makeCert`.
+- `packages/harness/src/main.ts`: `ensureCert` runs first for a phone run, before the phone and Safari. A run with `--mac` uses plain HTTP and skips it.
+
+Design choice: make the certificate, not only report it. mkcert makes it on the Mac, and the phone trusts every certificate of the mkcert root, so nothing changes on the phone.
+
+`bun run typecheck`: exit code 0 for every workspace.
+
+`ensureCert` twice in a row, with `bun -e` in `packages/harness`, while the certificate named 10.120.1.239. Device: Mac.
+
+```
+certificate: the certificate names 10.120.1.239, 127.0.0.1, but the Mac has 172.20.10.3, 192.168.64.1, 100.124.252.28, 169.254.21.136. Making a new one.
+certificate: made for 172.20.10.3
+first check: ok
+second check: ok
+```
+
+`bun run cert` still makes the certificate (exit code 0). Not run yet: a full `bun run phone` with a stale certificate.
