@@ -22,6 +22,8 @@ mod stride_conv;
 mod silu;
 // transpose.rs: a matrix [rows][columns] into [columns][rows].
 mod transpose;
+// add.rs: one buffer added to another, the residual add of the speech encoder.
+mod add;
 
 pub use attention::{AttentionBuffers, AttentionShape, HEAD_DIM, bind_attention};
 pub use copy_rows::{Target, bind_copy_rows};
@@ -33,6 +35,7 @@ pub use token_rows::{PackedTable, bind_token_rows};
 pub use stride_conv::{StrideConvShape, bind_stride_conv};
 pub use silu::bind_silu;
 pub use transpose::bind_transpose;
+pub use add::bind_add;
 
 // Invocations per workgroup of the element kernels. Their .wgsl files have @workgroup_size(256).
 const WORKGROUP_SIZE: u32 = 256;

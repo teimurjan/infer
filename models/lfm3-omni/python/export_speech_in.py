@@ -5,7 +5,8 @@
 # The block above tells `uv run` which Python and which packages this script needs.
 
 # Writes the weights of the speech input that the engine has so far to weights/speech_in.bin and weights/speech_in.json,
-# in float32: the 128 mel filters of the features, and the downsampler of the audio encoder.
+# in float32: the 128 mel filters of the features, the downsampler of the audio encoder, and its 17 LFM2 layers with
+# their final norm.
 # Run it in the model folder: `uv run python/export_speech_in.py`.
 
 # Path builds file paths.
@@ -26,8 +27,8 @@ MODEL_ID = "LiquidAI/LFM3-Omni-2B"
 REVISION = "c01718a568e53ae936e6b5e1ff5ab2de7d7f388b"
 # Every weight of the audio encoder starts with this. The file stores the names without it.
 AUDIO_ENCODER = "model.audio_encoder."
-# The weights of this file, after that prefix.
-PREFIX = "downsample."
+# The weights of this file, after that prefix: the downsampler and the LFM2 layers.
+PREFIXES = ("downsample.", "lfm.")
 # The settings of the feature extractor in processor_config.json: a window of 400 samples, 128 bins, 16 kHz.
 N_FFT, MEL_BINS, SAMPLE_RATE = 400, 128, 16_000
 
@@ -45,11 +46,11 @@ def mel_filters() -> np.ndarray:
     )
 
 
-# The mel filters, then each downsampler tensor, as float32.
+# The mel filters, then each tensor of the audio encoder, as float32.
 def tensors(reader):
     filters = mel_filters().astype("<f4")
     yield "mel_filters", filters, list(filters.shape), "float32"
-    for name in sorted(name for name in reader.keys() if name.startswith(AUDIO_ENCODER + PREFIX)):
+    for name in sorted(name for name in reader.keys() if name.removeprefix(AUDIO_ENCODER).startswith(PREFIXES) and name.startswith(AUDIO_ENCODER)):
         # The checkpoint is bfloat16. Every bfloat16 value is exact in float32.
         values = reader.get_tensor(name).float().numpy().astype("<f4")
         yield name.removeprefix(AUDIO_ENCODER), values, list(values.shape), "float32"

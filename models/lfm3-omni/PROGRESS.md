@@ -979,3 +979,67 @@ Deliberate-bug checks, one at a time:
 Both bugs were then removed (`cmp` with the saved copies). `cargo test --release -- --nocapture --test-threads=1`, in `engine/`: 11 passed, 0 failed.
 
 Not measured: the time of the features on the CPU, natively and in WASM. Not run on the iPhone. Next step: the 17 layers of the encoder and its final norm, checked against `encoder_hidden_*` and `encoded`.
+
+## 2026-12-01: The audio encoder layers
+
+The user asked for the next step: the 17 layers of the audio encoder and its final norm, checked against `golden/speech`.
+
+The encoder is `Lfm2Model` of transformers 5.24.0 (`models/lfm2/modeling_lfm2.py`). Its layer differs from the LFM3 layer:
+
+- Norms: only before the branch (`operator_norm`, `ffn_norm`), and the branch is added as it is: `hidden += branch`. LFM3 norms the branch again before the add (`post_operator_norm`, `post_ffn_norm`).
+- Convolution: 3 taps (`conv_L_cache` 3), with the same B, C, x gating as LFM3.
+- Attention: 8 query heads and 4 key heads of 96 values, an RMSNorm per head (`q_layernorm`, `k_layernorm`), RoPE with theta 1e6 on all 48 pairs (`rotate_half`, the pairs (j, j + 48)), no gate, `out_proj`. The encoder gives the attention layers a causal mask with a window of 32 positions.
+- Feed-forward: SwiGLU of width 1792.
+- `embedding_norm` after the last layer.
+
+Files added:
+
+- `engine/src/speech/encoder.rs`: `Encoder`, bound for a number of rows and a range of layers, with or without the final norm. The whole recording runs at once, so the step is start 0 with `rows` keys, and the memory of each layer holds exactly these rows: the keys and values go straight to their places, and the convolution history is one [rows][768] buffer. The layer types are the list of `config.json`.
+- `engine/src/kernels/add.wgsl` and `.rs`: `target += source`, the residual add of LFM2.
+
+Files changed:
+
+- `engine/src/kernels/attention.wgsl` and `.rs`: the head size (at most 128) and the gate are part of the shape. Lanes past the head size score keys but write no value. `AttentionBuffers.gate` is an `Option`. `attention_layer.rs` passes 128 and the gate.
+- `engine/src/feed_forward.rs`: `Residual` (`PostNorm` for LFM3, `Plain` for LFM2) and `bind_residual`. `bind_feed_forward` takes the residual. `conv_layer.rs` and `attention_layer.rs` pass `PostNorm("post_ffn_norm")`.
+- `python/export_speech_in.py`: also writes the 158 tensors `lfm.*` of the encoder, in float32 for this check: `speech_in: 438126080 bytes`, 171 tensors.
+- `engine/tests/speech_in.rs`: each layer alone from `encoder_hidden_<i>` against `encoder_hidden_<i + 1>`, and the whole encoder from `downsampled` against `encoded`.
+
+The LFM3 numbers after the change of the attention kernel, `cargo test --release --test attention_layer --test generate -- --nocapture --test-threads=1`: `layer 4: largest difference from PyTorch 4.7683716e-6` (4.529953e-6 before), the float32 loop `5.555153e-5` (6.723404e-5 before), the 4-bit loop `4.4345856e-5` (3.7670135e-5 before), and the same answers. The GPU compiler arranges the kernel in another way, so the rounding moved.
+
+`cargo test --release --test speech_in encoder -- --nocapture --test-threads=1`, in `engine/`. Device: Mac native.
+
+```
+encoder layer 0: largest difference from PyTorch 7.748604e-7, largest value 0.6956759
+encoder layer 1: largest difference from PyTorch 5.9604645e-7, largest value 1.432931
+encoder layer 2: largest difference from PyTorch 5.364418e-7, largest value 1.293319
+encoder layer 3: largest difference from PyTorch 2.3841858e-7, largest value 1.3469718
+encoder layer 4: largest difference from PyTorch 4.5776367e-5, largest value 22.49123
+encoder layer 5: largest difference from PyTorch 2.3841858e-7, largest value 22.421164
+encoder layer 6: largest difference from PyTorch 2.9802322e-7, largest value 22.401407
+encoder layer 7: largest difference from PyTorch 6.2584877e-7, largest value 22.611296
+encoder layer 8: largest difference from PyTorch 1.2516975e-6, largest value 22.612629
+encoder layer 9: largest difference from PyTorch 1.3113022e-6, largest value 22.638287
+encoder layer 10: largest difference from PyTorch 1.66893e-6, largest value 24.073034
+encoder layer 11: largest difference from PyTorch 1.1920929e-6, largest value 24.452745
+encoder layer 12: largest difference from PyTorch 2.3841858e-6, largest value 24.409609
+encoder layer 13: largest difference from PyTorch 7.6293945e-6, largest value 49.777626
+encoder layer 14: largest difference from PyTorch 3.33786e-6, largest value 51.14278
+encoder layer 15: largest difference from PyTorch 5.722046e-6, largest value 51.818478
+encoder layer 16: largest difference from PyTorch 4.196167e-5, largest value 50.92372
+test encoder_matches_pytorch ... encoder: 240 dispatches
+encoder: largest difference from PyTorch 1.9073486e-5, largest value 25.657377
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.64s
+```
+
+The recording has 43 rows, more than the window of 32, so the window takes part in the check.
+
+Deliberate-bug checks, one at a time, with `cargo test --release --test speech_in encoder_matches -- --nocapture`:
+
+1. No window (`WINDOW = 0`): `encoder: largest difference from PyTorch 4.4589233e-1`, test failed.
+2. RoPE theta 1e4 in place of 1e6: `encoder: largest difference from PyTorch 1.873394e0`, test failed.
+
+Both bugs were then removed (`cmp` with the saved copy).
+
+`cargo test --release -- --nocapture --test-threads=1`, in `engine/`: the profile test failed in the copy benchmark before the profile, `copy: timed submit 17 submit with 256 runs took 250.8 ms, the limit is 250.0 ms`, as once in the entry "A packed matrix-vector kernel for one row" (921.7 ms). Its usual submits take about 92 ms. Run alone, the profile test passed (`seconds of the runs with the profiler: 0.343`), and so did `speech_in` (4 passed). Every other test file of the run passed. The spikes of the copy benchmark on the Mac are not explained. `bun run typecheck`: exit code 0 for every workspace. `cargo build --release` of SD-Turbo: no error.
+
+Not measured: the time of the encoder, on the Mac and the iPhone. The encoder weights are float32 (425 MB) in this check. Next step: the projector, then the spoken question through the whole model: the audio rows in the places of the `<|audio|>` tokens, and the answer "Paris".

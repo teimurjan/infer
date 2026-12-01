@@ -1,5 +1,6 @@
 // Causal attention of LFM3 with grouped keys and a sigmoid gate per head:
 // out[t][h] = sigmoid(gate[t][h]) * sum over visible keys j of softmax_j(q[t][h] . k[j][h / group] * scale) * v[j][h / group].
+// Without the gate (gated = 0) it is the attention of the LFM2 speech encoder, whose heads have 96 values.
 // Key j is visible to the query at position p if j <= p, and with a window w also p - j < w (the sliding layers).
 // The keys go by in chunks of 128 with a running maximum and a running total (online softmax).
 
@@ -13,8 +14,12 @@ struct Shape {
     kv_heads: u32,
     // 0: no window. Otherwise the number of keys that a query sees, its own included.
     window: u32,
-    // 1 / sqrt(128), as the bits of an f32.
+    // 1 / sqrt(head_dim), as the bits of an f32.
     scale_bits: u32,
+    // Values per head, at most 128: 128 in LFM3, 96 in its speech encoder.
+    head_dim: u32,
+    // 1: multiply each head by sigmoid(gate). 0: no gate, and `gate` is not read.
+    gated: u32,
 }
 
 // The sizes. "uniform" is a small read-only buffer that every invocation reads.
@@ -27,19 +32,19 @@ struct Step {
 
 @group(0) @binding(0) var<uniform> shape: Shape;
 @group(0) @binding(1) var<uniform> step: Step;
-// The queries after their norm and rotation: [rows][heads][128].
+// The queries after their norm and rotation: [rows][heads][head_dim].
 @group(0) @binding(2) var<storage, read> query: array<f32>;
-// The memory of keys, after their norm and rotation, by position: [capacity][kv_heads][128].
+// The memory of keys, after their norm and rotation, by position: [capacity][kv_heads][head_dim].
 @group(0) @binding(3) var<storage, read> key: array<f32>;
-// The memory of values, by position: [capacity][kv_heads][128].
+// The memory of values, by position: [capacity][kv_heads][head_dim].
 @group(0) @binding(4) var<storage, read> value: array<f32>;
 // gate_proj before the sigmoid: [rows][heads].
 @group(0) @binding(5) var<storage, read> gate: array<f32>;
-// The output: [rows][heads][128], the input of o_proj.
+// The output: [rows][heads][head_dim], the input of o_proj.
 @group(0) @binding(6) var<storage, read_write> output: array<f32>;
 
-// Values per head. Rust checks that the weights have 128 too.
-const HEAD_DIM: u32 = 128u;
+// Lanes per workgroup, and the most values per head. Lanes past head_dim score keys but own no output value.
+const LANES: u32 = 128u;
 // Keys per chunk: one per lane.
 const CHUNK: u32 = 128u;
 // The query of this workgroup, read once.
@@ -50,7 +55,7 @@ var<workgroup> visible: array<u32, 128>;
 // exp(score - running maximum) of each key of the chunk, 0 for keys that are not visible.
 var<workgroup> weights: array<f32, 128>;
 
-// One workgroup per query row and head. Lane d owns value d of the output.
+// One workgroup per query row and head. Lane d < head_dim owns value d of the output.
 @compute @workgroup_size(128)
 fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let row = group.x;
@@ -58,8 +63,9 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let kv_head = head / (shape.heads / shape.kv_heads);
     let position = step.start + row;
     let scale = bitcast<f32>(shape.scale_bits);
-    // Copy the query row into workgroup memory, one value per lane.
-    query_row[lane] = query[(row * shape.heads + head) * HEAD_DIM + lane];
+    // Copy the query row into workgroup memory, one value per lane. Lanes past head_dim hold 0.
+    let owns_value = lane < shape.head_dim;
+    query_row[lane] = select(0.0, query[(row * shape.heads + head) * shape.head_dim + min(lane, shape.head_dim - 1u)], owns_value);
     // The running maximum, total and weighted sum. All lanes keep the same maximum and total.
     var largest = -3.4e38;
     var total = 0.0;
@@ -76,8 +82,8 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         }
         var score = 0.0;
         if (seen) {
-            let base = (key_index * shape.kv_heads + kv_head) * HEAD_DIM;
-            for (var d = 0u; d < HEAD_DIM; d++) {
+            let base = (key_index * shape.kv_heads + kv_head) * shape.head_dim;
+            for (var d = 0u; d < shape.head_dim; d++) {
                 score += query_row[d] * key[base + d];
             }
             score *= scale;
@@ -105,13 +111,16 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
             let weight = weights[j];
             if (weight != 0.0) {
                 chunk_total += weight;
-                chunk_sum += weight * value[((start + j) * shape.kv_heads + kv_head) * HEAD_DIM + lane];
+                // Lanes past head_dim read the last value of the head, and never write it below.
+                chunk_sum += weight * value[((start + j) * shape.kv_heads + kv_head) * shape.head_dim + min(lane, shape.head_dim - 1u)];
             }
         }
         total = total * rescale + chunk_total;
         sum = sum * rescale + chunk_sum;
     }
-    // Finish the softmax, then gate the head: torch.sigmoid(gate_proj(x)).
-    let gated = 1.0 / (1.0 + exp(-gate[row * shape.heads + head]));
-    output[(row * shape.heads + head) * HEAD_DIM + lane] = sum / total * gated;
+    // Finish the softmax, then gate the head: torch.sigmoid(gate_proj(x)), or 1 without a gate.
+    let gated = select(1.0, 1.0 / (1.0 + exp(-gate[row * shape.heads + head])), shape.gated == 1u);
+    if (owns_value) {
+        output[(row * shape.heads + head) * shape.head_dim + lane] = sum / total * gated;
+    }
 }

@@ -9,7 +9,7 @@ use engine_core::memory::GpuBuffer;
 use engine_core::weights::{GpuWeights, WeightBuffers};
 
 // The kernels of this crate, the feed-forward half that every layer shares, and the memory of earlier tokens.
-use crate::feed_forward::bind_feed_forward;
+use crate::feed_forward::{Residual, bind_feed_forward};
 use crate::kernels::{ConvBuffers, ConvShape, NormMode, bind_rms_norm, bind_short_conv};
 use crate::linear::bind_linear;
 use crate::memory::{LayerMemory, Memory};
@@ -50,7 +50,7 @@ impl ConvLayer {
             bind_rms_norm(gpu, rows, width, &branch, float("post_operator_norm")?.buffer.buffer(), hidden, NormMode::Add)?,
         ];
         // The feed-forward half, which reuses `normed` and `branch`.
-        let (feed_forward, wide) = bind_feed_forward(gpu, weights, &prefix, rows, hidden, &normed, &branch)?;
+        let (feed_forward, wide) = bind_feed_forward(gpu, weights, &prefix, rows, hidden, &normed, &branch, Residual::PostNorm("post_ffn_norm"))?;
         kernels.extend(feed_forward);
         Ok(Self { kernels, _buffers: [vec![normed, bcx, mixed, branch], wide].into_iter().flatten().collect() })
     }

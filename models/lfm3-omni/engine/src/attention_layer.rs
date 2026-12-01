@@ -12,7 +12,7 @@ use engine_core::weights::{GpuWeights, WeightBuffers};
 
 // The kernels of this crate, the feed-forward half, the layer kinds and the memory of earlier tokens.
 use crate::config::{LAYER_KINDS, rope_settings};
-use crate::feed_forward::bind_feed_forward;
+use crate::feed_forward::{Residual, bind_feed_forward};
 use crate::kernels::{AttentionBuffers, AttentionShape, HEAD_DIM, NormMode, RopeShape, Target, bind_attention, bind_copy_rows, bind_rms_norm, bind_rope};
 use crate::linear::bind_linear;
 use crate::memory::{LayerMemory, Memory};
@@ -52,7 +52,7 @@ impl AttentionLayer {
         let rope = |heads: u32| RopeShape { rows, heads, head_dim: HEAD_DIM, angles: settings.angles };
         // Copy the new rows of keys or values into the memory, at their positions.
         let store = |source: &wgpu::Buffer, target: &wgpu::Buffer| bind_copy_rows(gpu, [rows, kv_heads * HEAD_DIM, 0], Target::AtStart, step, source, target);
-        let attention = AttentionShape { rows, capacity: memory.capacity(), heads, kv_heads, window: settings.window };
+        let attention = AttentionShape { rows, capacity: memory.capacity(), heads, kv_heads, window: settings.window, head_dim: HEAD_DIM };
         let mut kernels = vec![
             bind_rms_norm(gpu, rows, width, hidden, float("operator_norm")?.buffer.buffer(), &normed, NormMode::Write)?,
             bind_linear(gpu, weights, &name("self_attn.q_proj"), rows, &normed, &query_raw)?,
@@ -66,12 +66,12 @@ impl AttentionLayer {
             bind_rope(gpu, &rope(kv_heads), step, &key, &tables)?,
             store(&key, keys)?,
             store(&value, values)?,
-            bind_attention(gpu, &attention, &AttentionBuffers { step, query: &query, keys, values, gate: &gate, output: &mixed })?,
+            bind_attention(gpu, &attention, &AttentionBuffers { step, query: &query, keys, values, gate: Some(&gate), output: &mixed })?,
             bind_linear(gpu, weights, &name("self_attn.o_proj"), rows, &mixed, &branch)?,
             bind_rms_norm(gpu, rows, width, &branch, float("post_operator_norm")?.buffer.buffer(), hidden, NormMode::Add)?,
         ];
         // The feed-forward half, which reuses `normed` and `branch`.
-        let (feed_forward, wide) = bind_feed_forward(gpu, weights, &prefix, rows, hidden, &normed, &branch)?;
+        let (feed_forward, wide) = bind_feed_forward(gpu, weights, &prefix, rows, hidden, &normed, &branch, Residual::PostNorm("post_ffn_norm"))?;
         kernels.extend(feed_forward);
         let buffers = vec![normed, branch, mixed, query_raw, query, key_raw, key, value, gate];
         Ok(Self { kernels, _buffers: [buffers, wide].into_iter().flatten().collect() })
