@@ -52,7 +52,7 @@ impl AttentionLayer {
         let rope = |heads: u32| RopeShape { rows, heads, head_dim: HEAD_DIM, angles: settings.angles };
         // Copy the new rows of keys or values into the memory, at their positions.
         let store = |source: &wgpu::Buffer, target: &wgpu::Buffer| bind_copy_rows(gpu, [rows, kv_heads * HEAD_DIM, 0], Target::AtStart, step, source, target);
-        let attention = AttentionShape { rows, capacity: memory.capacity(), heads, kv_heads, window: settings.window, head_dim: HEAD_DIM };
+        let attention = AttentionShape { rows, capacity: memory.capacity(), heads, kv_heads, window: settings.window, head_dim: HEAD_DIM, causal: true };
         let mut kernels = vec![
             bind_rms_norm(gpu, rows, width, hidden, float("operator_norm")?.buffer.buffer(), &normed, NormMode::Write)?,
             bind_linear(gpu, weights, &name("self_attn.q_proj"), rows, &normed, &query_raw)?,

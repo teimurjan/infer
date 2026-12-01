@@ -27,6 +27,9 @@ mod add;
 // layer_norm.rs and gelu.rs: the LayerNorm and the GELU of the audio projector.
 mod layer_norm;
 mod gelu;
+// slot_inputs.rs and slot_scores.rs: the input and the scores of the depth decoder over its 12 slots.
+mod slot_inputs;
+mod slot_scores;
 
 pub use attention::{AttentionBuffers, AttentionShape, HEAD_DIM, bind_attention};
 pub use copy_rows::{Target, bind_copy_rows};
@@ -41,6 +44,8 @@ pub use transpose::bind_transpose;
 pub use add::bind_add;
 pub use layer_norm::bind_layer_norm;
 pub use gelu::bind_gelu;
+pub use slot_inputs::{SlotBuffers, bind_slot_inputs};
+pub use slot_scores::bind_slot_scores;
 
 // Invocations per workgroup of the element kernels. Their .wgsl files have @workgroup_size(256).
 const WORKGROUP_SIZE: u32 = 256;

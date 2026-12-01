@@ -1,6 +1,7 @@
 // Causal attention of LFM3 with grouped keys and a sigmoid gate per head:
 // out[t][h] = sigmoid(gate[t][h]) * sum over visible keys j of softmax_j(q[t][h] . k[j][h / group] * scale) * v[j][h / group].
 // Without the gate (gated = 0) it is the attention of the LFM2 speech encoder, whose heads have 96 values.
+// With causal = 0 every query sees every key: the bidirectional attention of the depth decoder over its 12 slots.
 // Key j is visible to the query at position p if j <= p, and with a window w also p - j < w (the sliding layers).
 // The keys go by in chunks of 128 with a running maximum and a running total (online softmax).
 
@@ -20,6 +21,8 @@ struct Shape {
     head_dim: u32,
     // 1: multiply each head by sigmoid(gate). 0: no gate, and `gate` is not read.
     gated: u32,
+    // 1: a query sees only the keys at its position and before. 0: it sees every key.
+    causal: u32,
 }
 
 // The sizes. "uniform" is a small read-only buffer that every invocation reads.
@@ -76,7 +79,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         workgroupBarrier();
         // Lane l scores key start + l, if it exists and is visible.
         let key_index = start + lane;
-        var seen = key_index < step.keys && key_index <= position;
+        var seen = key_index < step.keys && (shape.causal == 0u || key_index <= position);
         if (shape.window != 0u && seen) {
             seen = position - key_index < shape.window;
         }

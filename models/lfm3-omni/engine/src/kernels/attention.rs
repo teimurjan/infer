@@ -23,6 +23,8 @@ pub struct AttentionShape {
     pub window: u32,
     // Values per head: HEAD_DIM in LFM3, 96 in its speech encoder.
     pub head_dim: u32,
+    // True: a query sees only the keys at its position and before. False: every key (the depth decoder).
+    pub causal: bool,
 }
 
 // The buffers of one attention call: query, the memory of keys and values, gate, and the output.
@@ -49,7 +51,7 @@ pub fn bind_attention(gpu: &Gpu, shape: &AttentionShape, buffers: &AttentionBuff
     // The scale of the scores: 1 / sqrt(head_dim), as self.scaling.
     let scale = 1.0 / (shape.head_dim as f32).sqrt();
     // The field order of the Shape struct in attention.wgsl.
-    let sizes = gpu.uniform_buffer("attention shape", &[shape.rows, shape.heads, shape.kv_heads, shape.window, scale.to_bits(), shape.head_dim, u32::from(buffers.gate.is_some())]);
+    let sizes = gpu.uniform_buffer("attention shape", &[shape.rows, shape.heads, shape.kv_heads, shape.window, scale.to_bits(), shape.head_dim, u32::from(buffers.gate.is_some()), u32::from(shape.causal)]);
     // At most: the queries and the output once, every key and value of the memory once.
     let work = Work::f32_values("attention", u64::from(shape.head_dim) * (2 * u64::from(shape.rows * shape.heads) + 2 * u64::from(shape.capacity * shape.kv_heads)));
     let bound = [&*sizes, buffers.step, buffers.query, buffers.keys, buffers.values, buffers.gate.unwrap_or(buffers.query), buffers.output];

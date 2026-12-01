@@ -24,6 +24,8 @@ mod language_model;
 // The word-by-word loop.
 mod generate;
 mod token_table;
+// stack.rs: a stack of layers without the sandwich norm, over a whole short sequence (audio encoder, depth decoder).
+mod stack;
 // speech/ is the speech input: the features and the audio encoder.
 pub mod speech;
 // web.rs is the entry point for the browser. It is only built for WASM.

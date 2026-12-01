@@ -1231,3 +1231,60 @@ What the numbers say:
 - Each frame needs one pass of the language model and 3 passes of the depth decoder, 12.5 times per second.
 
 Listened to by the user on 2026-12-01 (`afplay models/lfm3-omni/golden/speech_out/answer.wav`): it works, the recording says the sentence. The first try, `afplay golden/speech_out/answer.wav` in the repository folder, stopped with `Error: AudioFileOpen failed ('wht?')`, because that relative path is under `models/lfm3-omni/`. Next step: the depth decoder in the engine, checked against the 3 calls of the first frame.
+
+## 2026-12-01: The depth decoder
+
+The user asked for the next step: the depth decoder in the engine, checked against the 3 calls of the first frame of `golden/speech_out`.
+
+The trunk of the depth decoder is `Lfm3Model` of `modeling_lfm3.py` with `depth_config`: 3 `full_attention` layers, width 1024, 32 query heads and 8 key heads of 32 values, the gate per head and the norms per head of LFM3, feed-forward 2816, RoPE theta 1e6 on all 16 pairs (`partial_rotary_factor` 1.0), and `use_sandwich_norm` false, so each branch is added to the hidden state as it is. The 12 slots are at positions 0 to 11. `trunk` passes `is_causal=False` and no mask, so every slot sees all 12.
+
+Files added:
+
+- `engine/src/stack.rs`: `Stack`, a stack of layers without the sandwich norm over a whole short sequence, with `StackSettings` (weight prefix, layer types, heads, head size, window, causal or not, RoPE theta, the names of the attention weights, the gate or none, the final norm). The body of the encoder moved here.
+- `engine/src/speech/depth.rs`: `DepthDecoder`, bound once to a hidden state [2048]: `depth_linear` with its bias into 12 slots of 1024, the slot inputs, the stack, an RMSNorm with a weight of 1, and the scores. `write_frame` writes the codes and the mask of a pass. A known code at or past 2017 is an error.
+- `engine/src/kernels/slot_inputs.wgsl` and `.rs`: adds to each slot the row of its code in its own table, or the mask embedding while its code is hidden.
+- `engine/src/kernels/slot_scores.wgsl` and `.rs`: the 2017 scores of each slot, with the norm weight of its codebook and its own table: `sum of norm[i][d] * normed[i][d] * table[i][c][d]`.
+- `python/export_speech_out.py`: `weights/speech_out.bin`, float32, the depth decoder with the names after `model.depth_decoder.` behind `depth.`. The 12 tables become one tensor `depth.code_tables` [12, 2017, 1024] (99.1 MB, under the 128 MiB of one binding), and their 12 norms `depth.code_norms` [12, 1024].
+- `engine/tests/speech_out.rs`: the 3 passes of the first frame, with `frame_hidden` row 0, `first_depth_codes` and `first_depth_masked`, against `first_depth_scores`.
+
+Files changed:
+
+- `engine/src/kernels/attention.wgsl` and `.rs`: `causal` in the shape. Without it, a query sees every key. The LFM3 layers and the encoder pass `causal: true`.
+- `engine/src/speech/encoder.rs`: the encoder is a `Stack` with its settings.
+
+`uv run python/export_speech_out.py`, in the model folder. Device: Mac Python.
+
+```
+speech_out: 335595008 bytes, float32
+42 tensors
+depth.depth_linear.bias [12288]
+depth.depth_linear.weight [12288, 2048]
+depth.mask_embedding [1024]
+depth.model.embedding_norm.weight [1024]
+depth.code_tables [12, 2017, 1024]
+depth.code_norms [12, 1024]
+```
+
+`cargo test --release --test speech_out -- --nocapture`, in `engine/`. Device: Mac native.
+
+```
+pass 0: hidden codebooks 12
+depth pass 0: largest difference from PyTorch 2.193451e-5, largest value 15.165909
+pass 1: hidden codebooks 8
+depth pass 1: largest difference from PyTorch 4.386902e-5, largest value 25.39316
+pass 2: hidden codebooks 4
+depth pass 2: largest difference from PyTorch 4.196167e-5, largest value 31.362076
+dispatches per pass: 59
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+```
+
+Deliberate-bug checks, one at a time:
+
+1. Causal attention over the slots: `depth pass 0: largest difference from PyTorch 2.4882944e1`, test failed.
+2. No norm weight per codebook (the weight of 1 in place of `depth.code_norms`): `depth pass 2: largest difference from PyTorch 4.8974457e0`, test failed.
+
+Both bugs were then removed (`cmp` with the saved copy).
+
+`cargo test --release -- --nocapture --test-threads=1`, in `engine/`: `passed 16 failed 0 ignored 1` (the profile test), with the numbers of the earlier entries: `layer 4: largest difference from PyTorch 4.7683716e-6`, the loops `5.555153e-5` and `4.4345856e-5`, the encoder and both spoken questions as before.
+
+Not measured: the time of a pass. The scores read the 99.1 MB of the tables once per pass, and a frame has 3 passes. Not run on the iPhone. Next step: the frame loop: 3 passes in the order of `frame_orders`, greedy choice with the repetition penalty, the code embedding of the frame into the language model, against `frame_codes`.
