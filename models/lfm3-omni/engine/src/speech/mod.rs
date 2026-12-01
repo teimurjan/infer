@@ -14,6 +14,8 @@ mod input;
 mod depth;
 // codec.rs: the decoder half of the codec, from the codes of the frames to the 24 kHz waveform.
 mod codec;
+// codec_stream.rs: the same decoder for frames that arrive in chunks.
+mod codec_stream;
 
 pub use downsampler::Downsampler;
 pub use encoder::Encoder;
@@ -21,6 +23,7 @@ pub use projector::Projector;
 pub use input::SpeechInput;
 pub use depth::{CODEBOOKS, CODES, DepthDecoder};
 pub use codec::{CodecDecoder, decode_frames, frame_latents};
+pub use codec_stream::CodecStream;
 pub use features::{MEL_BINS, MEL_FILTERS, frame_count, log_mel};
 
 // The token id of <|audio|>, the placeholder of one audio row in the prompt (audio_token_id in config.json).

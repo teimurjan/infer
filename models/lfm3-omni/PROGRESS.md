@@ -1811,3 +1811,39 @@ typed-speech: PASSED: same prompt as PyTorch, 54 frames, ended; tap play to list
 
 Listened to by the user on 2026-12-01: "sounds good". On the iPhone the tokenizer loads in 340 ms, and a frame takes 74.3 ms, under the 80 ms of real time. The 4.32 s of speech took 1169 + 4086 + 188 = 5443 ms from the prompt to the waveform, because the page plays the waveform only after the last frame. Real-time playback needs the frames to be played while the next ones are made.
 
+## 2026-12-01: The codec in chunks
+
+Step: the first part of streaming playback. The codec decodes the frames in chunks, as they come, and gives the same samples as the decode of the whole answer, as `LiquidCodecModel.decode` does with a `LiquidCodecStreamingCache`. Before, the page waited for the last frame.
+
+How the official stream works (`modeling_liquid_codec.py`): the LFM3 model of the codec keeps a cache of its keys, values and convolution history between chunks, and the overlap-add holds back the last 960 samples (2 x 480) of each chunk, which the next frames still add to. The first 480 samples of the stream and the last 480 are dropped, as in the whole decode.
+
+Files changed:
+
+- `engine/src/stack.rs`: `StackMemory`, the memory of a stack for up to `capacity` rows: the keys and values of each attention layer, the history of each convolution layer, the step buffer and the rotary tables. `Stack::bind_in` binds runs from the start position of a memory that the caller keeps, and copies the new keys and values to their positions (`copy_rows`). `Stack::bind` works as before, with a memory of just its rows.
+- `engine/src/speech/codec.rs`: `CodecFront`, the codes of a chunk to its windowed frames [rows][1280], which the whole decoder and the stream share. `CodecDecoder` adds the overlap-add on the GPU, as before.
+- `engine/src/speech/codec_stream.rs` (new): `CodecStream::new(gpu, weights, max_frames)`, `push(gpu, weights, frames)` gives the ready samples of a chunk, and `finish()` gives the last 480. The overlap-add runs on the CPU, step for step as `decode` does it. A chunk size is bound once, and later chunks of that size reuse the binding.
+- `engine/tests/speech_out.rs`: `codec_stream_matches_pytorch`, chunks of 1, 4 and 7 frames, again and again, against the whole PyTorch waveform, float32 and 8-bit.
+
+The encoder, the depth decoder and the codec use `Stack::bind`. Their tests gave the same numbers after the change: codec waveform 2.3245811e-6, depth passes 2.193451e-5, 4.386902e-5 and 4.196167e-5, encoder 1.9073486e-5.
+
+`cargo test --release --test speech_out codec_stream -- --nocapture`, in `engine/`. Device: Mac native.
+
+```
+speech_out.bin: 30 frames in 9 chunks, samples per chunk [1440, 7680, 13440, 1920, 7680, 13440, 1920, 7680, 1920, 480]; 57600 samples (PyTorch 57600), largest difference from PyTorch 2.3245811e-6; 454 ms on this machine
+speech_out_q8.bin: 34 frames in 9 chunks, samples per chunk [1440, 7680, 13440, 1920, 7680, 13440, 1920, 7680, 9600, 480]; 65280 samples (PyTorch 65280), largest difference from PyTorch 1.4981255e-5; 618 ms on this machine
+test codec_stream_matches_pytorch ... ok
+```
+
+The stream gives the same largest differences as the whole decode (2.3245811e-6 in float32, 1.4981255e-5 at 8 bits). The first chunk gives 1920 x frames - 480 samples, the next ones 1920 x frames, and `finish` the last 480.
+
+Deliberate-bug checks:
+
+1. `Stack::bind_in` does not store the new keys and values in the memory: `largest difference from PyTorch 5.0861406e-1` (float32) and `7.8045994e-1` (8 bits), test failed.
+2. The overlap-add drops the held-back samples: `largest difference from PyTorch 1.5905314e5` and `1.17270484e5`, test failed.
+
+Both bugs were then removed (`cmp` with the saved copies). A unit test checks the CPU overlap-add: 4 rows in one chunk and in two chunks give the same 1280 samples (within 1e-5: the held-back samples are added in another order).
+
+`cargo test --release --no-fail-fast -- --test-threads=1`, in `engine/`, at a load average of 7.5: `passed 28 failed 0 ignored 1`. Clippy shows one new warning line, in the new test: `!(largest <= WAVEFORM_TOLERANCE)`, the NaN-safe check that the other tests also use. `bun run build:wasm`: no errors.
+
+Not done: the page does not call the stream yet. Next step: `answerAudio` gives the chunks to the page while the frames are made, and the page plays them one after the other.
+

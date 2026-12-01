@@ -15,7 +15,7 @@ use common::{model_folder, run_and_compare};
 use engine_core::gpu::Gpu;
 use engine_core::memory::MemoryCategory;
 use engine_core::weights::{GpuWeights, WeightFile, load_to_gpu};
-use lfm3_engine::speech::{CODEBOOKS, CODES, CodecDecoder, DepthDecoder, decode_frames};
+use lfm3_engine::speech::{CODEBOOKS, CODES, CodecDecoder, CodecStream, DepthDecoder, decode_frames};
 use lfm3_engine::{FrameTable, Generator, TokenTable};
 
 // The largest score difference we accept in a pass of the depth decoder.
@@ -204,3 +204,45 @@ fn codec_matches_pytorch() {
         assert!(largest <= WAVEFORM_TOLERANCE, "largest waveform difference {largest:e} is above {WAVEFORM_TOLERANCE:e}");
     });
 }
+
+// The codec in chunks of 1, 4 and 7 frames, again and again, against the whole waveform of PyTorch: the stream must give
+// the same samples, as LiquidCodecModel.decode with a streaming cache does. Float32 and the 8-bit file.
+#[test]
+fn codec_stream_matches_pytorch() {
+    pollster::block_on(async {
+        let gpu = Gpu::new().await.unwrap_or_else(|error| panic!("{error}"));
+        let mut failures = Vec::new();
+        for (file, set) in [("speech_out.bin", "speech_out"), ("speech_out_q8.bin", "speech_out_q8_q4")] {
+            let weights = load_to_gpu(&gpu, &model_folder().join("weights").join(file)).await.unwrap_or_else(|error| panic!("{error}"));
+            let (codes, shape) = set_golden(set, "frame_codes");
+            let slots = CODEBOOKS as usize;
+            let frames: Vec<[u32; 12]> = (0..shape[0]).map(|frame| std::array::from_fn(|index| codes[frame * slots + index] as u32)).collect();
+            let mut stream = CodecStream::new(&gpu, &weights, frames.len() as u32).await.unwrap_or_else(|error| panic!("{error}"));
+            let (mut audio, mut lengths, mut next) = (Vec::new(), Vec::new(), 0);
+            let started = std::time::Instant::now();
+            for size in [1, 4, 7].into_iter().cycle() {
+                if next == frames.len() {
+                    break;
+                }
+                let end = (next + size).min(frames.len());
+                let samples = stream.push(&gpu, &weights, &frames[next..end]).await.unwrap_or_else(|error| panic!("{error}"));
+                lengths.push(samples.len());
+                audio.extend(samples);
+                next = end;
+            }
+            let last = stream.finish();
+            lengths.push(last.len());
+            audio.extend(last);
+            let seconds = started.elapsed().as_secs_f64();
+            let (waveform, _) = set_golden(set, "waveform");
+            let largest = if audio.len() == waveform.len() { audio.iter().zip(&waveform).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max) } else { f32::INFINITY };
+            println!("{file}: {} frames in {} chunks, samples per chunk {lengths:?}; {} samples (PyTorch {}), largest difference from PyTorch {largest:e}; {:.0} ms on this machine", frames.len(), lengths.len() - 1, audio.len(), waveform.len(), seconds * 1000.0);
+            // `<=` is false for NaN, so a NaN also fails.
+            if !(largest <= WAVEFORM_TOLERANCE) {
+                failures.push(format!("{file}: {largest:e}"));
+            }
+        }
+        assert!(failures.is_empty(), "largest waveform difference above {WAVEFORM_TOLERANCE:e}: {failures:?}");
+    });
+}
+
