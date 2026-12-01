@@ -1420,3 +1420,59 @@ Times on the Mac, float32: a frame takes 241.6 ms, and real-time speech needs 80
 
 Not done: 8-bit speech output weights (they are float32, 679.4 MB), the `codebook_embedding` sum on the GPU, a random codebook order for real use (the test takes the PyTorch orders), and the iPhone. Next step: 8-bit speech output weights, checked against a rounded golden set.
 
+## 2026-12-01: The speech output at 8 bits
+
+Step: the matrices of the linear layers of the depth decoder and the codec decoder are packed at 8 bits, with one float16 scale per 32 values, as the speech input is. A rounded golden set checks them with the 4-bit language model: these are the weight files of the phone.
+
+Files changed:
+
+- `python/speech_out_format.py` (new): the one rule of the packed names, which the export and the golden set share. A weight is packed if it is 2-D, is not a table, and its rows split into whole groups of 32. The tables (`codebook_embedding.weight`, `depth.code_norms`, the code tables) and `codec.quantizer.project_out.weight` (48 inputs, 12288 values) stay float32.
+- `python/export_speech_out.py`: `--bits` and `--group` write `weights/speech_out_q<bits>`.
+- `python/dump_speech_out_golden.py`: `--speech-bits` and `--text-bits` round the same weights in PyTorch first, into `golden/speech_out_q<speech bits>_q<text bits>`.
+- `engine/tests/speech_out.rs`: the spoken answer test takes the weight files and the set. The new test `spoken_answer_at_low_bits_matches_pytorch` uses `speech_out_q8.bin`, `layers_q4.bin` and `embed_q4.bin`.
+
+`uv run python/export_speech_out.py`, in the model folder: `speech_out: 679362816 bytes, float32`. The index file is the same as before the step (`cmp`).
+
+`uv run python/export_speech_out.py --bits 8`: `speech_out_q8: 399119616 bytes, the matrices of the linear layers at 8 bits, one scale per 32 values`, with 76 packed matrices.
+
+`uv run python/dump_speech_out_golden.py --speech-bits 8 --text-bits 4`, in the model folder. Device: Mac Python. It took 1 min 0.3 s.
+
+```
+rounded 76 speech output weights to 8 bits and 154 language model weights to 4 bits, one scale per 32 values
+prompt ids: 34
+answer tokens: 34, the first: [125012, 125032, 125032]; frames: 32, 2.56 s; depth calls: 99; orders: 33
+codes of the first frame: [591, 603, 1632, 689, 1200, 399, 147, 1566, 1032, 1044, 1460, 1753]; order of the first frame: [8, 0, 5, 9, 7, 4, 2, 10, 3, 1, 11, 6]
+codec rows: [32, 512], codec hidden: [192, 512]
+waveform: 61440 samples, 2.56 s at 24000 Hz, largest value 0.6167
+golden/speech_out_q8_q4: 11 tensors
+```
+
+The rounded model speaks 32 frames, and the float32 model 30. The first frame differs in one code (1200 against 1208).
+
+`cargo test --release --test speech_out spoken -- --nocapture --test-threads=1`, in `engine/`. Device: Mac native.
+
+```
+test spoken_answer_at_low_bits_matches_pytorch ... prompt tokens: 35, frames: 32 (PyTorch 32), ended: true
+hidden state of each frame: largest difference from PyTorch 1.1563301e-5 over 33 frames
+frames with the same 12 codes as PyTorch: 32 of 32
+waveform: 61440 samples (PyTorch 61440), largest difference from PyTorch 1.8924475e-6
+on this machine: prompt and frames 2487 ms (77.7 ms per frame), codec 66 ms, for 2.56 s of speech
+ok
+test spoken_answer_matches_pytorch ... prompt tokens: 35, frames: 30 (PyTorch 30), ended: true
+hidden state of each frame: largest difference from PyTorch 1.0967255e-5 over 31 frames
+frames with the same 12 codes as PyTorch: 30 of 30
+waveform: 57600 samples (PyTorch 57600), largest difference from PyTorch 2.3245811e-6
+on this machine: prompt and frames 6008 ms (200.3 ms per frame), codec 52 ms, for 2.40 s of speech
+ok
+```
+
+Deliberate-bug check: the low-bit test with the float32 `speech_out.bin`. The result was `largest difference from PyTorch 8.170011e-1` in the hidden state, `1 of 32` frames, and the test failed. So the test sees the 8-bit rounding. The bug was then removed (`cmp` with the saved copy).
+
+`cargo test --release -- --test-threads=1`, in `engine/`: `passed 21 failed 0 ignored 1`. Clippy prints the same 10 warning lines as before the step.
+
+On the Mac, a frame takes 77.7 ms with the low-bit files, and real-time speech needs 80 ms. The float32 times of this run (200.3 ms per frame, codec 52 ms) differ from the last entry (241.6 ms, 237 ms), so one run of the Mac times is not a stable number. These are Mac times, not iPhone times.
+
+Memory of the phone files, by file size: `layers_q4` 826.3 MB, `embed_q4` 147.5 MB, `speech_in_q8` 132.4 MB and `speech_out_q8` 399.1 MB, 1505.3 MB in all, against the tab limit of about 1920 MB. In `speech_out_q8`, 297.4 MB are float32 tables: `codebook_embedding.weight` (198.3 MB, read row by row on the CPU) and the code tables (99.1 MB). Not measured on the iPhone.
+
+Next step: the two tables at 8 bits, with the sum of the 12 rows of `codebook_embedding` on the GPU, so that the CPU does not hold 198.3 MB.
+

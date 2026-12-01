@@ -14,9 +14,13 @@
 # decoder for the 3 passes of the first frame, and the 24 kHz waveform of the codec, also as golden/speech_out/answer.wav.
 # The codec loads in bfloat16 (its config.json), so the script turns it to float32 first, as the engine runs it, and keeps
 # two steps of its decoder: the rows after from_quantizer, and the output of its LFM3 model.
-# Run it in the model folder: `uv run python/dump_speech_out_golden.py`.
+# With --speech-bits and --text-bits, the model runs with rounded weights first, as the engine files hold them: the matrices
+# of the depth decoder and the codec decoder (export_speech_out.py), and every 2-D weight of the language model
+# (export_weights.py). That set goes to golden/speech_out_q<speech bits>_q<text bits>.
+# Run it in the model folder: `uv run python/dump_speech_out_golden.py`, or with `--speech-bits 8 --text-bits 4`.
 
-# json writes the manifest. wave writes the 16-bit recording.
+# argparse reads the weight format. json writes the manifest. wave writes the 16-bit recording.
+import argparse
 import json
 import wave
 # Path builds file paths and creates folders.
@@ -31,11 +35,15 @@ from safetensors.torch import save_file
 # The official model and processor with their own code.
 from transformers import AutoModelForMultimodalLM, AutoProcessor
 
+# The rounding of the weight format, and the rule of the packed names of the speech output file.
+from group_quant import fake_quantize
+from speech_out_format import CODEC_DECODER, is_packed
+
 # The checkpoint and its commit, the same as in dump_text_golden.py.
 MODEL_ID = "LiquidAI/LFM3-Omni-2B"
 REVISION = "c01718a568e53ae936e6b5e1ff5ab2de7d7f388b"
-# The folder of this golden set.
-SET_DIR = Path("golden/speech_out")
+# The folder of the golden set of the float32 weights.
+FLOAT_SET_DIR = Path("golden/speech_out")
 # The chat of the README for speech synthesis, with a short sentence.
 CHAT = [
     {"role": "system", "content": "Perform TTS in American English using a female voice."},
@@ -49,13 +57,30 @@ AUDIO_REPETITION_PENALTY = 1.2
 OUTPUT_RATE = 24_000
 
 
+# Read the weight format: float32, or the bits of the speech output weights and of the language model.
+def read_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="The golden set of one spoken answer of LFM3-Omni-2B.")
+    parser.add_argument("--speech-bits", type=int, choices=(4, 8), help="round the matrices of the depth decoder and the codec decoder")
+    parser.add_argument("--text-bits", type=int, choices=(4, 8), help="round every 2-D weight of the language model")
+    parser.add_argument("--group", type=int, default=32, help="values of a row that share one scale")
+    return parser.parse_args()
+
+
+# Round each parameter of `module` that `rounds(name, shape)` picks. It gives the count of rounded parameters.
+def round_weights(module: torch.nn.Module, rounds, bits: int, group: int) -> int:
+    picked = [parameter for name, parameter in module.named_parameters() if rounds(name, list(parameter.shape))]
+    for parameter in picked:
+        parameter.copy_(fake_quantize(parameter, bits, group))
+    return len(picked)
+
+
 # Save each tensor in its own file, with a manifest, as the other golden sets do.
-def save(records: dict[str, torch.Tensor]) -> None:
+def save(set_dir: Path, records: dict[str, torch.Tensor]) -> None:
     for name, tensor in records.items():
-        save_file({name: tensor.contiguous()}, SET_DIR / f"{name}.safetensors")
+        save_file({name: tensor.contiguous()}, set_dir / f"{name}.safetensors")
     manifest = [{"name": name, "shape": list(tensor.shape), "dtype": str(tensor.dtype).removeprefix("torch.")} for name, tensor in records.items()]
-    (SET_DIR / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"{SET_DIR}: {len(records)} tensors")
+    (set_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"{set_dir}: {len(records)} tensors")
 
 
 # Write `samples` (from -1 to 1) as a 16-bit mono WAV file.
@@ -67,13 +92,25 @@ def write_wav(path: Path, samples: np.ndarray) -> None:
         writer.writeframes((np.clip(samples, -1.0, 1.0) * 32767).astype("<i2").tobytes())
 
 
+arguments = read_arguments()
+rounded = arguments.speech_bits is not None or arguments.text_bits is not None
+if rounded and (arguments.speech_bits is None or arguments.text_bits is None):
+    raise SystemExit("give both --speech-bits and --text-bits")
+set_dir = Path(f"golden/speech_out_q{arguments.speech_bits}_q{arguments.text_bits}") if rounded else FLOAT_SET_DIR
 # Turn off gradient tracking, because we only run forward.
 torch.set_grad_enabled(False)
-SET_DIR.mkdir(parents=True, exist_ok=True)
+set_dir.mkdir(parents=True, exist_ok=True)
 processor = AutoProcessor.from_pretrained(MODEL_ID, revision=REVISION, trust_remote_code=True)
 model = AutoModelForMultimodalLM.from_pretrained(MODEL_ID, revision=REVISION, dtype=torch.float32, device_map="cpu", trust_remote_code=True).eval()
 codec = processor.audio_tokenizer.float().eval()
 depth = model.model.depth_decoder
+if rounded:
+    group = arguments.group
+    # The names that export_speech_out.py writes: "depth." and "codec." before the module names.
+    speech_count = round_weights(depth, lambda name, shape: is_packed("depth." + name, shape, group), arguments.speech_bits, group)
+    speech_count += round_weights(codec, lambda name, shape: name.startswith(CODEC_DECODER) and is_packed("codec." + name, shape, group), arguments.speech_bits, group)
+    text_count = round_weights(model.model.language_model, lambda name, shape: len(shape) == 2, arguments.text_bits, group)
+    print(f"rounded {speech_count} speech output weights to {arguments.speech_bits} bits and {text_count} language model weights to {arguments.text_bits} bits, one scale per {group} values")
 print(f"depth decoder: {sum(parameter.numel() for parameter in depth.parameters())} parameters; codebook embedding: {model.model.codebook_embedding.weight.numel()}; codec: {sum(parameter.numel() for parameter in codec.parameters())}")
 
 inputs = processor.apply_chat_template(CHAT, add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt")
@@ -127,10 +164,10 @@ waveform = codec.decode(outputs.audio_codes[:1, :, :frames]).audio_values[0].res
 for step_hook in step_hooks:
     step_hook.remove()
 print(f"codec rows: {list(codec_steps['codec_rows'].shape)}, codec hidden: {list(codec_steps['codec_hidden'].shape)}")
-write_wav(SET_DIR / "answer.wav", waveform.numpy())
+write_wav(set_dir / "answer.wav", waveform.numpy())
 print(f"waveform: {waveform.shape[0]} samples, {waveform.shape[0] / OUTPUT_RATE:.2f} s at {OUTPUT_RATE} Hz, largest value {float(waveform.abs().max()):.4f}")
 
-save({
+save(set_dir, {
     "prompt_ids": inputs["input_ids"][0].to(torch.int64),
     "answer_ids": sequence.to(torch.int64),
     "frame_hidden": torch.stack([call[0][0] for call in depth_calls[::3]]),
