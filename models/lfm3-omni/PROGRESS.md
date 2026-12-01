@@ -1198,3 +1198,36 @@ Against the first run: the speech input took 155.0 ms against 671.0 ms. The feat
 The time of the speech input holds the bind of its kernels (`SpeechInput::bind`) and its 7 submits. The likely cause of the difference: in the first run, Safari compiled the shaders of the new kernels (`stride_conv`, `silu`, `transpose`, `add`, `layer_norm`, `gelu`, and the attention with a head size of 96) during the bind, and in the second run it took them from its shader cache. Not proved: the page does not time the bind and the submits apart.
 
 So for 3.38 s of speech, the answer starts about 34 + 155 + 872 = 1.06 s after the end of the question, once the shaders are compiled. The prompt of 65 tokens is now the largest part.
+
+## 2026-12-01: The golden set of a spoken answer
+
+The user asked for the next step: plan step 6, speech out. This step is its reference run and golden set, as for text and speech in.
+
+How the model speaks, from `modeling_lfm3_omni.py` of the pinned commit (`generate`, `sample_audio_frame`, `Lfm3OmniDepthDecoder`, `get_audio_out_embeds`):
+
+- In `generation_mode="audio"`, the answer opens with `<|audio_start|>` (125012). Then each step is one speech frame of 1920 samples at 24 kHz, 12.5 frames per second.
+- The depth decoder takes the last hidden state of the language model: `depth_linear` (2048 to 12 x 1024) gives one slot per codebook. Each slot adds the embedding of its known code, or `mask_embedding` while its code is hidden. A bidirectional LFM3 model of 3 attention layers (width 1024, 32 query heads and 8 key heads of 32 values, feed-forward 2816, no sandwich norm, RoPE theta 1e6 on all pairs) and its final norm run over the 12 slots. Each codebook then scores its 2017 codes with its own norm and its own embedding table (tied).
+- The 12 codebooks are revealed in a random order (`torch.randperm`), 4 per pass (`maskgit_schedule` [4, 4, 4]), so the depth decoder runs 3 times per frame. With `audio_temperature` 0 the choice is greedy, after the repetition penalty of the last 64 frames of each codebook.
+- The next input of the language model is the sum of the 12 rows of `codebook_embedding` (12 x 2017 rows of 2048), one per code. A frame with the code 2016 (`audio_eos_code`) ends the speech.
+- The codec (`audio_tokenizer`, LiquidCodec) turns the codes into the 24 kHz waveform.
+
+Files added: `python/dump_speech_out_golden.py`. It runs the speech synthesis chat of the README ("Perform TTS in American English using a female voice.", then "The capital of France is Paris.") with `generation_mode="audio"`, `audio_temperature=0` and `audio_repetition_penalty=1.2`, after `torch.manual_seed(0)`. A wrapper of `torch.randperm` keeps the order of each frame, and a forward hook keeps each call of the depth decoder. It saves to `golden/speech_out`: `prompt_ids`, `answer_ids`, `frame_hidden` (the hidden state that each frame starts from), `frame_orders`, `frame_codes`, the codes, masks and scores of the 3 depth decoder calls of the first frame (`first_depth_codes`, `first_depth_masked`, `first_depth_scores`), and the codec `waveform`, also as `answer.wav`.
+
+`uv run python/dump_speech_out_golden.py`, in the model folder. Device: Mac Python. It took 59.2 s.
+
+```
+depth decoder: 83898560 parameters; codebook embedding: 49569792; codec: 73557810
+prompt ids: 34
+answer tokens: 32, the first: [125012, 125032, 125032]; frames: 30, 2.40 s; depth calls: 93; orders: 31
+codes of the first frame: [591, 603, 1632, 689, 1208, 399, 147, 1566, 1032, 1044, 1460, 1753]; order of the first frame: [8, 0, 5, 9, 7, 4, 2, 10, 3, 1, 11, 6]
+waveform: 57600 samples, 2.40 s at 24000 Hz, largest value 0.6714
+golden/speech_out: 9 tensors
+```
+
+What the numbers say:
+
+- The answer has 30 speech frames, 2.40 s. The 31st sampled frame was the end frame, so there are 31 orders and 3 x 31 = 93 depth decoder calls.
+- Speech out has 83.9M (depth decoder) + 49.6M (codebook embedding) + 73.6M (codec) = 207.0M parameters, 207.0 MB at 8 bits. With the 1,106.2 MB of the iPhone run of speech in, the weights would be 1,313.2 MB.
+- Each frame needs one pass of the language model and 3 passes of the depth decoder, 12.5 times per second.
+
+Not checked: whether the speech in `golden/speech_out/answer.wav` says the sentence. That needs a listener. Next step: the depth decoder in the engine, checked against the 3 calls of the first frame.
