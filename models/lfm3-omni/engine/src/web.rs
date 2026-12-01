@@ -1,4 +1,5 @@
 // The engine for the page: one GPU connection, the weight files that JavaScript streams in, and the answer of a prompt.
+// The spoken answer is in web/speak.rs.
 // Only the browser build has this module.
 
 // RefCell lets the methods change the state through a shared handle.
@@ -25,6 +26,9 @@ use crate::speech::{AUDIO_TOKEN, MEL_FILTERS, SpeechInput, frame_count, log_mel}
 use crate::token_table::TokenTable;
 // Turns the bytes of the mel filters into floats.
 use engine_core::bytes::f32_from_le_bytes;
+
+// speak.rs: the spoken answer, `engine.answerAudio`.
+mod speak;
 
 // The memory of earlier tokens holds this many positions: the prompt and the answer.
 const CAPACITY: u32 = 1024;

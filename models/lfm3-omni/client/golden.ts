@@ -28,3 +28,20 @@ export async function readSpeechGolden(set: string): Promise<SpeechGolden> {
     }));
     return { waveform: waveform.values, prompt: Uint32Array.from(prompt.values), answer: Uint32Array.from(answer.values), firstScores: scores.values };
 }
+
+// One spoken answer of python/dump_speech_out_golden.py: the prompt ids with the <|audio_start|> that generate appends,
+// the order of the 12 codebooks of each sampled frame (the end frame included), the 12 codes of each frame without the
+// end frame, and the waveform at 24 kHz.
+export type SpokenGolden = { prompt: Uint32Array; orders: Uint32Array; codes: Uint32Array; waveform: Float32Array };
+
+// Read the golden set `set`, for example "speech_out_q8_q4".
+export async function readSpokenGolden(set: string): Promise<SpokenGolden> {
+    const [prompt, answer, orders, codes, waveform] = await Promise.all(['prompt_ids', 'answer_ids', 'frame_orders', 'frame_codes', 'waveform'].map(async name => {
+        const path = `${set}/${name}.safetensors`;
+        return readTensor(await fetchBytes(urls.golden(path)), path);
+    }));
+    // The first answer id is <|audio_start|>, the last token of the prompt that the frames follow.
+    const audioStart = answer.values[0] ?? Number.NaN;
+    return { prompt: Uint32Array.from([...prompt.values, audioStart]), orders: Uint32Array.from(orders.values), codes: Uint32Array.from(codes.values), waveform: waveform.values };
+}
+

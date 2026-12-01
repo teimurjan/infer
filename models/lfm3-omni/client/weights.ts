@@ -10,6 +10,9 @@ export const LAYERS_FILE = 'layers_q4';
 export const TABLE_FILE = 'embed_q4';
 // The speech input: the encoder layers and the projector at 8 bits, the downsampler in float32 (python/export_speech_in.py).
 export const SPEECH_FILE = 'speech_in_q8';
+// The speech output: the depth decoder, the codebook embedding and the codec decoder, the matrices and tables at 8 bits
+// (python/export_speech_out.py).
+export const SPEECH_OUT_FILE = 'speech_out_q8';
 
 // The cache folder of LFM3-Omni, apart from the folder of SD-Turbo.
 const CACHE_FOLDER = 'lfm3-omni';

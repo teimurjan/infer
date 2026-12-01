@@ -1584,3 +1584,48 @@ Memory of the phone files, by file size: `layers_q4` 826.3 MB, `embed_q4` 147.5 
 
 Next step: a WASM call that speaks an answer (`answerAudio`), and a page test on the Mac, then the iPhone.
 
+## 2026-12-01: The spoken answer in the browser and on the iPhone
+
+Step: a WASM call speaks an answer from a prompt to the waveform, with the files of the phone (`layers_q4`, `embed_q4`, `speech_out_q8`). A page test checks it against `golden/speech_out_q8_q4`.
+
+Files changed:
+
+- `engine/src/web/speak.rs` (new): `engine.answerAudio(layersName, tableName, speechName, promptIds, orders, maxFrames)` gives a `SpokenAnswer`: the codes of every frame, `ended`, the 24 kHz waveform, and the seconds of the prompt, the frames and the codec. It refuses orders that are not 12 numbers from 0 to 11 once per frame. A frame past the orders takes the order 0 to 11.
+- `engine/src/web.rs`: `mod speak`.
+- `client/golden.ts`: `readSpokenGolden`, with the prompt ids and the <|audio_start|> that generate appends.
+- `client/weights.ts`: `SPEECH_OUT_FILE = 'speech_out_q8'`.
+- `client/tests/spoken-answer.ts` (new) and `client/tests/index.ts`: the test `spoken-answer`. It passes if the codes are the PyTorch codes, the speech ended, and the waveform is within 1e-3.
+
+`bun run build:wasm` (in the model folder), `bun run typecheck` and the site build: no errors. Clippy on the WASM build (`cargo clippy --release --target wasm32-unknown-unknown`) shows one new warning, `this RefCell reference is held across an await point` in `web/speak.rs`, which the two calls of `web.rs` also have. The page must not load or free weights while a call runs.
+
+`bun run phone lfm3-omni:spoken-answer --mac` did not run: `You must enable 'Allow remote automation' in the Developer section of Safari Settings`. The Safari of this Mac shows no such setting. So the Mac run was in Chrome, on `bun run serve`, with the run button of the page.
+
+Device: Mac Chrome 158. Events: `runs/manual-1796141695966-bm957u.jsonl`.
+
+```
+spoken-answer: prompt: 35 tokens; PyTorch: 34 frames
+spoken-answer: frames: 34, ended: true; same codes as PyTorch: true
+spoken-answer: waveform: 65280 samples (PyTorch 65280), 2.72 s; largest difference from PyTorch 1.207e-5
+spoken-answer: prompt: 921.2 ms; frames: 1905.8 ms, 54.5 ms per frame (real time: 80 ms); codec: 197.3 ms; longest submit 38.7 ms
+spoken-answer: GPU: peak 1412070700 bytes, live 1154485648 bytes; WASM memory 3604480 bytes
+spoken-answer: PASSED: same codes, waveform within 1.21e-5, 54 ms per frame
+```
+
+`bun run phone lfm3-omni:spoken-answer`, run by the user. Device: iPhone 16 Pro Max, iOS 27.2.1. Events: `runs/20261201161325-lfm3-omni-dev-test-spoken-answer-ausl.jsonl`.
+
+```
+spoken-answer: layers_q4: from network, 826319872 bytes in 22.91 s, 36.1 MB/s
+spoken-answer: embed_q4: from network, 147464192 bytes in 3.47 s, 42.5 MB/s
+spoken-answer: speech_out_q8: 221 tensors in 221 GPU buffers, 180701584 bytes, largest buffer 49569792 bytes
+spoken-answer: prompt: 35 tokens; PyTorch: 34 frames
+spoken-answer: prompt: 1086.0 ms; frames: 2534.0 ms, 72.4 ms per frame (real time: 80 ms); codec: 254.0 ms; longest submit 73.0 ms
+spoken-answer: frames: 34, ended: true; same codes as PyTorch: true
+spoken-answer: waveform: 65280 samples (PyTorch 65280), 2.72 s; largest difference from PyTorch 1.263e-5
+spoken-answer: GPU: peak 1412070700 bytes, live 1154485648 bytes; WASM memory 3604480 bytes
+PASSED: same codes, waveform within 1.26e-5, 72 ms per frame
+```
+
+On the iPhone, a frame took 72.4 ms: 13.8 frames per second, and real-time speech needs 12.5. The frame time counts the 35 frames that the depth decoder sampled, the end frame included. The codec took 254 ms for 2.72 s of speech. The longest submit was 73.0 ms, under the 250 ms limit. The GPU peak was 1412.1 MB, under the tab limit of about 1920 MB. This is one run.
+
+Not done: the page takes the codebook orders of PyTorch, so a real answer needs random orders. The page does not play the waveform yet. Next step: random codebook orders and playback of the spoken answer on the page.
+
