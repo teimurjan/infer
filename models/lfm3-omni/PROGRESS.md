@@ -699,3 +699,25 @@ What the numbers say:
 - The peak of the GPU buffers was 1,230.4 MB: 973.8 MB of weights and 256.6 MB of memory, activations and scores. The memory of earlier tokens for 1024 positions alone is 12 x 1024 x 2048 x 4 (convolution history) + 12 x 2 x 1024 x 512 x 4 (keys and values) = 150,994,944 bytes. The tab limit is about 1920 MB for GPU, JS and WASM together.
 
 Next step: fix the lost events of the harness, then make a word faster (step 4 of the plan, the matrix-vector kernels), with a profile of one word on the iPhone first.
+
+## 2026-12-01: A second answer on the iPhone, with every event
+
+The user ran the test again. Command: `bun run phone lfm3-omni:answer --timeout 20`, run by the user. Device: iPhone 16 Pro Max, iOS 27.2.1. Events: `runs/20261201085930-lfm3-omni-dev-test-answer-jtje.jsonl`.
+
+```
+  18.4 s  answer: layers_q4: from network, 826319872 bytes in 17.69 s, 46.7 MB/s
+  21.4 s  answer: embed_q4: from network, 147464192 bytes in 2.96 s, 49.7 MB/s
+  31.4 s  answer: largest score difference of all steps: 3.910e-5
+  31.4 s  answer: prompt: 353 tokens in 3.16 s
+  31.4 s  answer: answer: 30 tokens; mean time per word 205.2 ms (4.9 words per second); longest submit 53.0 ms
+  31.4 s  answer: same answer as PyTorch: true
+  31.4 s  answer: GPU: peak 1230422152 bytes, live 973784064 bytes; WASM memory 19988480 bytes
+  31.4 s  metric answer: time per word = 205.24137931034483 ms
+PASSED: same answer, largest score difference 3.91e-5, 205.2 ms per word
+```
+
+Against the first run: the same answer and score difference, 205.2 ms per word against 206.5 ms, the prompt in 3.16 s against 3.67 s, the longest submit 53.0 ms against 74.0 ms. All events arrived this time, so the lost events of the first run do not happen in every run.
+
+The memory of the tab, as far as the page can see it: 1,230.4 MB of GPU buffers at the peak and 20.0 MB of WASM memory. The JS heap is not measured.
+
+The weights came from the network again, at the same address as the first run (192.168.31.188). The cache folder `lfm3-omni/` was open, and the first run wrote no line about a failed cache copy. See the correction in the root log.
