@@ -1,0 +1,10 @@
+// The test suite of LFM3-Omni, for its developer page.
+
+import type { TestSuite } from '@infer/browser/test-suite';
+import { answerTest } from './answer.ts';
+
+export const suite: TestSuite = {
+    model: 'lfm3-omni',
+    title: 'LFM3-Omni',
+    tests: [answerTest],
+};

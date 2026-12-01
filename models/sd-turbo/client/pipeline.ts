@@ -2,7 +2,7 @@
 // because the text encoder and the UNet together do not fit in the memory of one iPhone tab.
 
 import type { Engine } from '../engine/pkg/engine.js';
-import { fetchBytes } from './fetch.ts';
+import { fetchBytes } from '@infer/browser/fetch';
 import type { Inputs } from './golden.ts';
 import { urls } from './urls.ts';
 import { loadWeights, type LoadProgress, type LoadResult } from './weights.ts';

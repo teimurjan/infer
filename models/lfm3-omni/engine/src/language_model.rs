@@ -22,10 +22,13 @@ enum Layer {
     Attention(AttentionLayer),
 }
 
+// Layers per submit. iOS loses the device when one submit runs near 0.5 s, so a run goes to the GPU in parts.
+const LAYERS_PER_SUBMIT: usize = 2;
+
 // The language model, bound for runs of `rows` new tokens.
 pub struct LanguageModel {
-    // Every dispatch in run order.
-    dispatches: Vec<Dispatch>,
+    // The dispatches of each submit, in run order: LAYERS_PER_SUBMIT layers each, and the output layer in the last one.
+    submits: Vec<Vec<Dispatch>>,
     // The layers and kernels that own the bind groups and buffers of the dispatches.
     _layers: Vec<Layer>,
     _kernels: Vec<BoundKernel>,
@@ -53,18 +56,24 @@ impl LanguageModel {
         ];
         let scores = output.bind_scores(gpu, 1, &last_row)?;
         kernels.extend(scores.kernels);
-        // Every dispatch in run order.
-        let layer_dispatches = bound.iter().flat_map(|layer| match layer {
+        // The dispatches of each layer, in groups of LAYERS_PER_SUBMIT layers.
+        let mut submits: Vec<Vec<Dispatch>> = bound.chunks(LAYERS_PER_SUBMIT).map(|group| group.iter().flat_map(|layer| match layer {
             Layer::Conv(layer) => layer.dispatches(),
             Layer::Attention(layer) => layer.dispatches(),
-        });
-        let dispatches = layer_dispatches.chain(kernels.iter().flat_map(|kernel| kernel.dispatches().iter().cloned())).collect();
-        Ok(Self { dispatches, _layers: bound, _kernels: kernels, last_hidden, _last_row: last_row, scores: scores.scores })
+        }).collect()).collect();
+        // The final norm and the output layer join the last group.
+        submits.last_mut().ok_or(EngineError::EmptyInput)?.extend(kernels.iter().flat_map(|kernel| kernel.dispatches().iter().cloned()));
+        Ok(Self { submits, _layers: bound, _kernels: kernels, last_hidden, _last_row: last_row, scores: scores.scores })
     }
 
-    // Every dispatch, in run order, for one submit.
-    pub fn dispatches(&self) -> &[Dispatch] {
-        &self.dispatches
+    // The dispatches of each submit, in run order.
+    pub fn submits(&self) -> &[Vec<Dispatch>] {
+        &self.submits
+    }
+
+    // Every dispatch in run order, for one submit on the Mac.
+    pub fn dispatches(&self) -> Vec<Dispatch> {
+        self.submits.concat()
     }
 
     // The final hidden rows [rows][width], after the final norm.

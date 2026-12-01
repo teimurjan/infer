@@ -9,9 +9,6 @@
 // The shared helpers of the tests.
 mod common;
 
-// Instant measures the time per word on this machine.
-use std::time::Instant;
-
 use compare::safetensors::read_tensors;
 use common::model_folder;
 use engine_core::gpu::Gpu;
@@ -68,17 +65,14 @@ async fn check_answer(gpu: &Gpu, layers: &GpuWeights, table: TokenTable<'_, Weig
     let generator = Generator::new(gpu, layers, table, CAPACITY).unwrap_or_else(|error| panic!("{error}"));
     // The largest score difference of each step, against the PyTorch scores of the same step.
     let mut differences = Vec::new();
-    // When each step's scores arrived. The time between two steps is the time of one word, with its scores read back.
-    let mut arrivals = Vec::new();
-    let answer = generator.generate(gpu, &prompt, expected.len(), |step, scores| {
-        arrivals.push(Instant::now());
+    let (answer, timings) = generator.generate(gpu, &prompt, expected.len(), |step, scores| {
         let golden = &step_scores[step * vocabulary..(step + 1) * vocabulary];
         differences.push(scores.iter().zip(golden).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max));
     }).await.unwrap_or_else(|error| panic!("{error}"));
     println!("prompt tokens: {}, answer tokens: {}", prompt.len(), answer.len());
-    // Step 0 is the prompt, so the words are the steps after it.
-    let word_seconds = arrivals.last().zip(arrivals.first()).map(|(last, first)| (*last - *first).as_secs_f64() / (arrivals.len() - 1).max(1) as f64);
-    println!("mean time per word after the prompt, on this machine: {:.1} ms", word_seconds.unwrap_or(0.0) * 1000.0);
+    // The words are the runs after the prompt, each with its scores read back.
+    let word_seconds = timings.word_seconds.iter().sum::<f64>() / timings.word_seconds.len().max(1) as f64;
+    println!("prompt: {:.1} ms; mean time per word after the prompt, on this machine: {:.1} ms; longest submit {:.1} ms", timings.prompt_seconds * 1000.0, word_seconds * 1000.0, gpu.take_longest_submit() * 1000.0);
     println!("largest score difference per step: {:?}", differences.iter().map(|value| format!("{value:.1e}")).collect::<Vec<_>>());
     let largest = differences.iter().copied().fold(0.0, f32::max);
     println!("largest score difference of all steps: {largest:e}");

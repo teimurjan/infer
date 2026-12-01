@@ -27,16 +27,16 @@ pub enum TokenTable<'a, S: WeightSource> {
 // The token rows of runs of `rows` tokens, written into one buffer.
 pub enum TokenRows<'a, S: WeightSource> {
     // The CPU reads each row from the float32 file and writes it into the buffer.
-    Cpu { table: &'a S, hidden: &'a wgpu::Buffer },
+    Cpu { table: &'a S },
     // The CPU writes the ids, and the kernel unpacks the rows into the buffer in the same submit as the model.
     Gpu { ids: GpuBuffer, kernel: BoundKernel, tokens: usize },
 }
 
 impl<'a, S: WeightSource> TokenTable<'a, S> {
     // Bind the token rows of runs of `rows` tokens into `hidden` [rows][width].
-    pub fn bind_rows(&self, gpu: &Gpu, rows: u32, hidden: &'a wgpu::Buffer) -> Result<TokenRows<'a, S>, EngineError> {
+    pub fn bind_rows(&self, gpu: &Gpu, rows: u32, hidden: &wgpu::Buffer) -> Result<TokenRows<'a, S>, EngineError> {
         match self {
-            Self::Float(table) => Ok(TokenRows::Cpu { table, hidden }),
+            Self::Float(table) => Ok(TokenRows::Cpu { table }),
             Self::Packed(weights) => {
                 let table = weights.matrix(gpu, TOKEN_TABLE)?;
                 let Matrix::Packed { words, scale, bits, groups } = table.matrix else {
@@ -53,10 +53,11 @@ impl<'a, S: WeightSource> TokenTable<'a, S> {
 }
 
 impl<S: WeightSource> TokenRows<'_, S> {
-    // Make the rows of `ids` ready for the next submit: written rows, or written ids for the kernel of `dispatches`.
-    pub fn write(&self, gpu: &Gpu, ids: &[u32]) -> Result<(), EngineError> {
+    // Make the rows of `ids` ready for the next submit: rows written into `hidden`, or written ids for the kernel of
+    // `dispatches`, which was bound to `hidden` already.
+    pub fn write(&self, gpu: &Gpu, ids: &[u32], hidden: &wgpu::Buffer) -> Result<(), EngineError> {
         match self {
-            Self::Cpu { table, hidden } => {
+            Self::Cpu { table } => {
                 gpu.write_f32(hidden, &token_rows(*table, ids)?);
                 Ok(())
             }

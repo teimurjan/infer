@@ -1,23 +1,14 @@
-// Reads the golden tensors that the Python scripts saved, in the safetensors format.
+// Reads the golden tensors of SD-Turbo, with the safetensors reader of packages/browser.
 
-import { fetchBytes } from './fetch.ts';
+import { fetchBytes } from '@infer/browser/fetch';
+import { readTensor, type Tensor } from '@infer/browser/safetensors';
 import { urls } from './urls.ts';
 
-export type Tensor = { shape: number[]; values: Float32Array };
-
 // Read the one float32 tensor of a golden file. `path` is relative to golden/.
-// File layout: 8 bytes with the header length (lowest byte first), the JSON header, then the raw values.
 export async function readGolden(path: string): Promise<Tensor> {
-    const bytes = await fetchBytes(urls.golden(path));
-    // The header length. Golden headers are far below 2^53 bytes, so a Number holds it exactly.
-    const headerLength = Number(new DataView(bytes).getBigUint64(0, true));
-    // The JSON header: tensor name -> {dtype, shape, data_offsets}. Each golden file has one tensor, plus maybe __metadata__.
-    const header = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 8, headerLength))) as Record<string, { dtype: string; shape: number[]; data_offsets: [number, number] }>;
-    const entry = Object.entries(header).find(([name]) => name !== '__metadata__')?.[1];
-    if (entry?.dtype !== 'F32') throw new Error(`${path}: expected an F32 tensor, got ${entry?.dtype}`);
-    // data_offsets count from the end of the header. slice copies, so the Float32Array is aligned.
-    const [start, end] = entry.data_offsets.map(offset => 8 + headerLength + offset);
-    return { shape: entry.shape, values: new Float32Array(bytes.slice(start, end)) };
+    const tensor = readTensor(await fetchBytes(urls.golden(path)), path);
+    if (tensor.dtype !== 'F32') throw new Error(`${path}: expected an F32 tensor, got ${tensor.dtype}`);
+    return tensor;
 }
 
 // The inputs of one image: 77 token ids, the [1, 4, 64, 64] starting noise, the noise level and the timestep.

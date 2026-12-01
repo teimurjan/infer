@@ -45,7 +45,7 @@ fn language_model_matches_pytorch() {
         let model = LanguageModel::bind(&gpu, &layers, &output, &memory, ids.len() as u32, &hidden).unwrap_or_else(|error| panic!("{error}"));
         println!("dispatches: {}", model.dispatches().len());
         // One submit for the whole prompt. The Mac has no 250 ms limit to keep in this test.
-        gpu.queue.submit([encode_runs(&gpu, model.dispatches(), 1)]);
+        gpu.queue.submit([encode_runs(&gpu, &model.dispatches(), 1)]);
         // The final hidden rows, after the final norm.
         let last = gpu.read_f32(model.last_hidden()).await.unwrap_or_else(|error| panic!("{error}"));
         let (expected_last, _) = golden("last_hidden_state");

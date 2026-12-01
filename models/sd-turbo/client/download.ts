@@ -1,8 +1,8 @@
 // Downloads weight files into the OPFS cache, without the GPU. The demo does this once, before the first image,
 // so the first image does not wait for 2.2 GB, and the download shows its own progress.
 
-import { ignoreNotFound, isCached, writeIndex } from './cache.ts';
-import { fetchOk, fetchText } from './fetch.ts';
+import { ignoreNotFound, isCached, writeIndex } from '@infer/browser/weight-cache';
+import { fetchOk, fetchText } from '@infer/browser/fetch';
 import { urls } from './urls.ts';
 
 // The progress of one file: bytes so far, and the total if the server sent it.

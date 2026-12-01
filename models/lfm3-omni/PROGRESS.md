@@ -628,3 +628,74 @@ Both bugs were then removed (`cmp` with the saved copy).
 `cargo test --release -- --nocapture --test-threads=1`, in `engine/`: 7 passed, 0 failed. The other tests print the numbers of the earlier entries, for example `next scores: largest difference from PyTorch 5.1498413e-5, best token 41176`. The time per word in this run: 92.4 ms (float32) and 160.4 ms (4 bits).
 
 Not measured: the time per word on the iPhone. The model does not run in a page yet. Next step: the LFM3 engine in WASM and a test page that answers the bread question in Safari, first on the Mac, then on the iPhone, with the memory and the time per word.
+
+## 2026-12-01: The first answer on the iPhone
+
+The user asked for the next step: the engine in WASM and a test page that answers the bread question in Safari. The user turned on Remote Automation on the iPhone, so the test ran there first. Safari on the Mac has "Allow remote automation" off, so `bun run phone lfm3-omni:answer --mac` stopped with `You must enable 'Allow remote automation' in the Developer section of Safari Settings`.
+
+Files changed in the engine:
+
+- `engine/src/language_model.rs`: the dispatches of a run are in submits of `LAYERS_PER_SUBMIT` = 2 layers. The final norm and the output layer join the last one. `submits()` gives them; `dispatches()` gives all of them for one submit on the Mac.
+- `engine/src/generate.rs`: every submit goes through `submit_within_limit` of engine-core, which times it and fails at 250 ms. The prompt runs in parts of `PROMPT_CHUNK_ROWS` = 32 tokens, each at its own positions of the memory. A `Run` holds the model and the token rows bound for one row count. `generate` gives the answer and `Timings`: the seconds of the prompt and of each word after it, with the read-back of the scores.
+- `engine/src/token_table.rs`: `TokenRows` does not borrow its buffer, so a `Run` can own it.
+- `engine/src/web.rs` (new, WASM only): `Engine` with the weight calls of SD-Turbo (`beginWeights`, `writeWeights`, `finishWeights`, `abortWeights`, `freeWeights`, `settle`), the memory calls, and `answer(layersName, tableName, promptIds, maxNew, expectedScores)`, which gives an `Answer` with the ids, the score difference of each step, and the timings. The memory holds 1024 positions.
+- `engine/Cargo.toml`: `web-time`, and `wasm-bindgen` and `wasm-bindgen-futures` for the browser.
+
+Files added for the page:
+
+- `package.json`, `tsconfig.json`: the workspace `@infer/lfm3-omni`. `bun run build` runs `wasm-pack` for the engine.
+- `client/urls.ts`, `client/engine.ts`, `client/weights.ts` (the files `layers_q4` and `embed_q4`, and the OPFS folder `lfm3-omni`), `client/golden.ts` (`golden/<set>` of `dump_loop_golden.py`).
+- `client/tests/answer.ts`, `session.ts`, `index.ts`: the test `answer`. It streams both weight files, answers the 353-token prompt with as many tokens as the golden answer, compares every step's scores with `golden/loop_q4`, and passes with the same answer and a largest difference up to 1e-3, the same as `engine/tests/generate.rs`.
+- `apps/site/pages/lfm3-omni/dev/index.html`, `apps/site/src/lfm3-omni/dev/main.ts`: the developer page `/lfm3-omni/dev/`, with a button that deletes the cached weights. `apps/site/package.json` depends on `@infer/lfm3-omni`. The model has no dictionary entry and no landing link yet, because it has no demo.
+
+The shared browser code moved to `packages/browser` (root log).
+
+Failed first, on the Mac: with 6 layers per submit and parts of 64 tokens, the float32 test stopped with `language model part 0: one submit took 425.2 ms, the limit is 250.0 ms` (553.0 and 603.4 ms in two more runs). With 2 layers and 64 tokens: `language model part 10: one submit took 273.6 ms`, then a pass with 216.4 ms. With 2 layers and 32 tokens, three runs in a row passed. The float32 path stays close to the limit (194.9 to 222.2 ms) but runs on the Mac only. The 4-bit path took 31.5 to 65.0 ms per submit in all of these runs.
+
+`cargo test --release --test generate -- --nocapture --test-threads=1`, in `engine/`, three runs. Device: Mac native.
+
+```
+prompt: 4023.8 ms; mean time per word after the prompt, on this machine: 126.1 ms; longest submit 222.2 ms
+prompt: 2532.0 ms; mean time per word after the prompt, on this machine: 200.1 ms; longest submit 37.5 ms
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.49s
+prompt: 3817.3 ms; mean time per word after the prompt, on this machine: 99.9 ms; longest submit 208.3 ms
+prompt: 2743.5 ms; mean time per word after the prompt, on this machine: 198.4 ms; longest submit 36.0 ms
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.96s
+prompt: 3289.2 ms; mean time per word after the prompt, on this machine: 94.9 ms; longest submit 194.9 ms
+prompt: 2592.9 ms; mean time per word after the prompt, on this machine: 198.4 ms; longest submit 42.5 ms
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.26s
+```
+
+The first line of each pair is float32, the second 4 bits. The answers and score differences are those of the last entry (6.723404e-5 and 3.33786e-5), so the prompt in parts and at later positions gives the same results. The 4-bit word was 160 to 165 ms in the last entry and 198 to 215 ms here. Not measured: why. The word runs are the same, with 12 submits in place of 1.
+
+`wasm-pack build --release --target web --out-dir pkg`, in `engine/`: `Your wasm pkg is ready to publish`. `bun run typecheck`: exit code 0 for every workspace.
+
+`bun run phone lfm3-omni:answer --timeout 20`. Device: iPhone 16 Pro Max, iOS 27.2.1. Events: `runs/20261201082141-lfm3-omni-dev-test-answer-w72g.jsonl`.
+
+```
+certificate: the certificate names 172.20.10.3, 127.0.0.1, but the Mac has 192.168.31.188, 192.168.64.1, 100.124.252.28. Making a new one.
+certificate: made for 192.168.31.188
+device: Teimur’s iPhone, iOS 27.2.1, 00008140-0010650421BB001C
+   0.6 s  answer: cache: OPFS folder lfm3-omni/
+  31.2 s  answer: layers_q4: 437 tensors in 437 GPU buffers, 826319872 bytes, largest buffer 7864320 bytes
+  31.2 s  answer: layers_q4: from network, 826319872 bytes in 30.64 s, 27.0 MB/s
+  37.0 s  answer: embed_q4: 3 tensors in 3 GPU buffers, 147464192 bytes, largest buffer 131072000 bytes
+  37.0 s  answer: embed_q4: from network, 147464192 bytes in 5.78 s, 25.5 MB/s
+  47.8 s  answer: prompt: 353 tokens in 3.67 s
+  47.8 s  answer: answer: 30 tokens; mean time per word 206.5 ms (4.8 words per second); longest submit 74.0 ms
+  47.8 s  metric answer: prompt = 3.669 s
+  47.8 s  metric answer: peak GPU = 1230.422152 MB
+  47.8 s  answer: PASSED: same answer, largest score difference 3.91e-5, 206.5 ms per word
+```
+
+The event file also has `answer: largest score difference of all steps: 3.910e-5`. Three events did not reach the Mac: numbers 11 to 13 of the page (the line "same answer as PyTorch", the line with the GPU and WASM memory, and the metric "time per word"). The harness stops at the "done" event (number 17), and number 10 arrived after it. So the WASM memory of this run is not known.
+
+What the numbers say:
+
+- The answer on the iPhone is the PyTorch answer, token for token, with the score differences of the Mac (3.91e-5 against 3.34e-5).
+- A word takes 206.5 ms: 4.8 words per second. Speech in real time needs about 12.5 passes per second (80 ms per pass).
+- The prompt took 3.67 s for 353 tokens: 96 tokens per second.
+- The longest submit was 74.0 ms, 30% of the 250 ms limit.
+- The peak of the GPU buffers was 1,230.4 MB: 973.8 MB of weights and 256.6 MB of memory, activations and scores. The memory of earlier tokens for 1024 positions alone is 12 x 1024 x 2048 x 4 (convolution history) + 12 x 2 x 1024 x 512 x 4 (keys and values) = 150,994,944 bytes. The tab limit is about 1920 MB for GPU, JS and WASM together.
+
+Next step: fix the lost events of the harness, then make a word faster (step 4 of the plan, the matrix-vector kernels), with a profile of one word on the iPhone first.

@@ -12,6 +12,15 @@ crate-type = ["cdylib", "rlib"]
 engine-core = { path = "../../../packages/engine-core" }
 # The buffer type that the kernels bind. The same version as engine-core.
 wgpu = { version = "30", default-features = false, features = ["std", "metal", "webgpu", "wgsl"] }
+# A clock that works natively and in the browser. std::time::Instant does not work in WASM.
+web-time = "1"
+
+# These two crates are only built for the browser.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Exports Rust functions to JavaScript.
+wasm-bindgen = "0.2"
+# Turns a Rust async function into a JavaScript Promise.
+wasm-bindgen-futures = "0.4"
 
 [dev-dependencies]
 # Runs one async function to the end on the native test thread.

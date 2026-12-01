@@ -24,11 +24,14 @@ mod language_model;
 // The word-by-word loop.
 mod generate;
 mod token_table;
+// web.rs is the entry point for the browser. It is only built for WASM.
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 pub use attention_layer::AttentionLayer;
 pub use config::{LAYER_KINDS, LayerKind};
 pub use conv_layer::ConvLayer;
-pub use generate::{Generator, STOP_IDS};
+pub use generate::{Generator, STOP_IDS, Timings};
 pub use language_model::LanguageModel;
 // nn.Linear without bias, float or packed. tests/grouped_linear.rs checks the packed kernel with it.
 pub use linear::bind_linear;

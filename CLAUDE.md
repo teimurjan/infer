@@ -9,7 +9,7 @@ This repository is a collection of model engines that run in Safari on iPhone wi
 - `packages/ui/`: the design system of infer, a pocket dictionary on bible paper: tokens, self-hosted fonts (Archivo, Source Serif 4), styles and small DOM components. Pages use it, and no UI framework. The product and design records are `apps/site/PRODUCT.md` and `apps/site/DESIGN.md`.
 - `packages/engine-core/`: the Rust base that every model engine shares: the GPU connection, kernels ready to run, memory accounting, timed submits, the profiler, the benchmarks, the activation planner, the weight files, and the linear and convolution layers (float and packed). A model engine adds its own kernels and stages.
 - `packages/compare/`: a small Rust crate for the engine tests. It reads golden `.safetensors` files and compares tensors.
-- `packages/browser/`: browser helpers that many pages share, the run events (`run-event.ts`, `report.ts`) and the test suite type.
+- `packages/browser/`: browser helpers that many pages share: the run events (`run-event.ts`, `report.ts`), the test suite type, the fetch helpers, the OPFS weight cache (`weight-cache.ts`), the weight loader (`weight-stream.ts`) and the safetensors reader.
 - `packages/harness/`: drives Safari on the connected iPhone with safaridriver, and waits for the result of a page.
 - `packages/server/`: the development web server, for the Mac and for the iPhone. It saves the run events in `runs/`.
 - `packages/probes/`: pages that measure the limits of the phone.

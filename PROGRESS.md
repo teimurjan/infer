@@ -796,3 +796,19 @@ second check: ok
 ```
 
 `bun run cert` still makes the certificate (exit code 0). Not run yet: a full `bun run phone` with a stale certificate.
+
+## 2026-12-01: Shared weight loading in packages/browser
+
+Files moved and added:
+
+- `packages/browser/src/fetch.ts`: moved from `models/sd-turbo/client/fetch.ts`, unchanged.
+- `packages/browser/src/weight-cache.ts`: the OPFS cache of `models/sd-turbo/client/cache.ts`, with the folder name as a parameter. SD-Turbo keeps the folder `weights`, so the files of earlier visits stay valid. LFM3 uses `lfm3-omni`.
+- `packages/browser/src/weight-stream.ts`: `streamWeights`, the loader of `models/sd-turbo/client/weights.ts`, with the weight URL as a parameter and the type `WeightSink` for the weight calls of any engine.
+- `packages/browser/src/safetensors.ts`: `readTensor`, the reader of `models/sd-turbo/client/golden.ts`, now also for I64 tensors (token ids), as float32 values that must be exact, as `packages/compare` reads them.
+- `models/sd-turbo/client/cache.ts`, `weights.ts`, `golden.ts`: thin bindings of the shared code to the SD-Turbo folder and URLs. The other SD-Turbo modules import `@infer/browser/fetch`.
+
+`bun run typecheck`: exit code 0 for every workspace. `bun run phone sd-turbo:golden-image --timeout 10` on the iPhone: `PASSED: image bytes: 1153 of 1048576 differ from golden/text_encoder_q8_unet_q8/taesd_image, by at most 1`, the same as before (`runs/20261201082250-sd-turbo-dev-test-golden-image-j0gm.jsonl`). Its weights came from the network: OPFS belongs to the origin of the page, and the origin changes with the Wi-Fi address of the Mac, so each new address starts with an empty cache.
+
+The certificate check of the harness ran in a full phone run for the first time: `certificate: the certificate names 172.20.10.3, 127.0.0.1, but the Mac has 192.168.31.188, ... Making a new one.`, then `certificate: made for 192.168.31.188`, and the run passed.
+
+Found: the harness stops at the "done" event, so events that the page sent just before it can be lost. In `runs/20261201082141-lfm3-omni-dev-test-answer-w72g.jsonl`, events 11 to 13 of 17 are missing. Not fixed yet.

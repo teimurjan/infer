@@ -1,0 +1,18 @@
+{
+  "name": "@infer/lfm3-omni",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./client/*": "./client/*.ts",
+    "./client/tests": "./client/tests/index.ts"
+  },
+  "scripts": {
+    "build": "bun run build:wasm",
+    "build:wasm": "cd engine && wasm-pack build --release --target web --out-dir pkg",
+    "test": "cd engine && cargo test --release",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@infer/browser": "workspace:*"
+  }
+}

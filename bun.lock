@@ -14,8 +14,15 @@
       "name": "@infer/site",
       "dependencies": {
         "@infer/browser": "workspace:*",
+        "@infer/lfm3-omni": "workspace:*",
         "@infer/sd-turbo": "workspace:*",
         "@infer/ui": "workspace:*",
+      },
+    },
+    "models/lfm3-omni": {
+      "name": "@infer/lfm3-omni",
+      "dependencies": {
+        "@infer/browser": "workspace:*",
       },
     },
     "models/sd-turbo": {
@@ -63,6 +70,8 @@
     "@infer/browser": ["@infer/browser@workspace:packages/browser"],
 
     "@infer/harness": ["@infer/harness@workspace:packages/harness"],
+
+    "@infer/lfm3-omni": ["@infer/lfm3-omni@workspace:models/lfm3-omni"],
 
     "@infer/probes": ["@infer/probes@workspace:packages/probes"],
 

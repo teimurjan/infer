@@ -3,7 +3,7 @@
 
 import type { TestCase } from '@infer/browser/test-suite';
 import { attentionCaseNames, caseNames, checkAttention, checkCase, decodeTaesd, runBenchmarks, siluMaxError } from '../../engine/pkg/engine.js';
-import { fetchBytes, fetchFloats } from '../fetch.ts';
+import { fetchBytes, fetchFloats } from '@infer/browser/fetch';
 import { readGolden } from '../golden.ts';
 import { urls } from '../urls.ts';
 import { session } from './session.ts';

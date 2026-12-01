@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@infer/browser": "workspace:*",
+    "@infer/lfm3-omni": "workspace:*",
     "@infer/sd-turbo": "workspace:*",
     "@infer/ui": "workspace:*"
   }

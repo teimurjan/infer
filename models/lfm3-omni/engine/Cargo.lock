@@ -236,6 +236,9 @@ dependencies = [
  "compare",
  "engine-core",
  "pollster",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-time",
  "wgpu",
 ]
 

@@ -1,7 +1,7 @@
 // Loads the WASM build of the engine and opens the GPU.
 
 import init, { Engine, PromptTokenizer, type InitOutput } from '../engine/pkg/engine.js';
-import { fetchText } from './fetch.ts';
+import { fetchText } from '@infer/browser/fetch';
 import { urls } from './urls.ts';
 
 export type Session = { engine: Engine; wasmMemory: WebAssembly.Memory };
