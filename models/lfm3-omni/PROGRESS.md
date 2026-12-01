@@ -788,3 +788,94 @@ What the numbers say:
 - The kernel computes 8 rows at a time, but a word has 1 row.
 
 Next step: a packed matrix-vector kernel for one row, in engine-core, checked against the test of `grouped_linear.rs`, then the profile again.
+
+## 2026-12-01: A packed matrix-vector kernel for one row
+
+The user asked for the next step: a kernel for one input row, because the profile of the last entry showed 98.4% of a word in the packed matrix layers at 3.99 GB/s.
+
+Files added in engine-core:
+
+- `packages/engine-core/src/layers/packed/matvec_grouped.wgsl`: one input row, 4-bit weights, one float16 scale per 32 values. 16 bytes (one `vec4<u32>`) hold exactly one group of 32 values. 64 invocations share one output column: lane l reads groups l, l + 64, and so on, so neighbor lanes read neighbor bytes. The 64 partial sums are added in workgroup memory. A workgroup of 256 invocations computes 4 columns, so the output layer (128000 columns) needs 32000 workgroups, under the limit of 65535.
+- `packages/engine-core/src/layers/packed/matvec.rs`: `fits_matvec` (1 row, 4 bits, in_features = groups x 32) and the grid.
+
+Files changed: `packages/engine-core/src/layers/packed/mod.rs`. A linear layer that fits takes `matvec_grouped_packed`. All other layers keep their kernels: the prompt runs of 32 rows, and SD-Turbo (one scale per row).
+
+Commands and outputs. Device: Mac native.
+
+`cargo test --release --test grouped_linear -- --nocapture`, in `engine/`: the cases of 1 row run on the new kernel.
+
+```
+conv.in_proj, 1 rows: largest difference from PyTorch 4.7683716e-7, largest value 4.1560564
+conv.in_proj, 9 rows: largest difference from PyTorch 1.66893e-6, largest value 4.3006268
+feed_forward.w2, 1 rows: largest difference from PyTorch 5.9604645e-7, largest value 6.876726
+feed_forward.w2, 9 rows: largest difference from PyTorch 5.722046e-6, largest value 15.906133
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+```
+
+Before: 9.536743e-7 and 2.7418137e-6 for the cases of 1 row.
+
+`cargo test --release --test profile -- --nocapture`, in `engine/`. The first run stopped in the copy benchmark before the profile: `copy: timed submit 14 submit with 256 runs took 921.7 ms, the limit is 250.0 ms`. The next two runs passed:
+
+```
+copy: 371.17 GB/s median, 374.37 GB/s best (30 submits, 256 runs per submit, 92.6 ms median submit, 94.7 ms longest)
+matvec_grouped_packed   1386     114.14   68.4%    77.25   20.8%
+attention            99      30.52   18.3%     6.86    1.8%
+rms_norm           1071      16.44    9.8%     1.43    0.4%
+copy_rows           207       1.22    0.7%     0.79    0.2%
+all kernels        3420     166.93  100.0%
+words: 10, runs: 9, seconds of the runs with the profiler: 0.325
+copy: 371.28 GB/s median, 374.84 GB/s best (30 submits, 256 runs per submit, 92.5 ms median submit, 94.9 ms longest)
+matvec_grouped_packed   1386     123.31   68.6%    71.50   19.3%
+all kernels        3420     179.75  100.0%
+words: 10, runs: 9, seconds of the runs with the profiler: 0.352
+```
+
+`cargo test --release -- --nocapture --test-threads=1`, in `engine/`: 8 passed, 0 failed. The 4-bit loop: `prompt: 2136.7 ms; mean time per word after the prompt, on this machine: 25.3 ms; longest submit 28.9 ms`, `largest score difference of all steps: 3.7670135e-5`, `same answer as PyTorch: true`. The float32 loop gives its earlier numbers (6.723404e-5).
+
+SD-Turbo, in `models/sd-turbo/engine`: `cargo test --release --test packed_layers --test unet_packed --test text -- --nocapture --test-threads=1` failed in its first file, `packed_layers`. Its message was not kept. Each file alone then passed: `packed_layers` ok, `unet_output: largest error 9.775161743164063e-6`, `text_encoder: largest error 2.574920654296875e-5`, the numbers of the earlier entries.
+
+`wasm-pack build --release --target web --out-dir pkg`, in `engine/`: the .wasm holds `fn word_dot` (`strings`).
+
+On the iPhone. The first try stopped with `Could not create a session: Some devices were found, but could not be used:`, because the phone was locked. Device: iPhone 16 Pro Max, iOS 27.2.1.
+
+`bun run phone lfm3-omni:profile --timeout 20`. Events: `runs/20261201094129-lfm3-omni-dev-test-profile-rwrg.jsonl`. In the order of the table:
+
+```
+copy: 47.20 GB/s median, 47.72 GB/s best (30 submits, 32 runs per submit, 91.0 ms median submit, 95.0 ms longest)
+timing: GPU timestamps, one compute pass per dispatch; door: 47.20 GB/s
+kernel            calls   total ms    time     GB/s    door
+matvec_grouped_packed   1386     321.05   90.8%    27.46   58.2%
+attention            99      20.03    5.7%    20.81   44.1%
+rms_norm           1071       9.64    2.7%     2.45    5.2%
+short_conv          117       0.72    0.2%    21.20   44.9%
+swiglu              216       0.67    0.2%    29.93   63.4%
+rope                198       0.58    0.2%     3.81    8.1%
+copy_rows           207       0.46    0.1%     2.07    4.4%
+conv_gate           117       0.34    0.1%     8.57   18.2%
+token_rows            9       0.04    0.0%     1.94    4.1%
+all kernels        3420     353.53  100.0%
+9 word runs with the profiler: mean 42.8 ms
+the 10 words are the first 10 of PyTorch: true
+PASSED: profile table printed
+```
+
+`bun run phone lfm3-omni:answer --timeout 20`. Events: `runs/20261201094204-lfm3-omni-dev-test-answer-5tkl.jsonl`.
+
+```
+answer: prompt: 353 tokens in 2.80 s
+answer: answer: 30 tokens; mean time per word 50.3 ms (19.9 words per second); longest submit 44.0 ms
+answer: largest score difference of all steps: 4.268e-5
+answer: same answer as PyTorch: true
+answer: GPU: peak 1224409332 bytes, live 973784064 bytes; WASM memory 19922944 bytes
+PASSED: same answer, largest score difference 4.27e-5, 50.3 ms per word
+```
+
+What the numbers say:
+
+- The matrix layers of 9 words took 321.05 ms on the iPhone, against 2211.67 ms with the kernel for 8 rows: 6.9 times faster, 27.46 GB/s against 3.99 GB/s, 58.2% of the copy speed.
+- A word takes 50.3 ms, against 205.2 ms: 4.1 times faster, 19.9 words per second. Speech in real time needs 12.5 passes per second (80 ms), so a word is 29.7 ms under that.
+- The answer is still the PyTorch answer, with a largest score difference of 4.27e-5 (3.91e-5 before).
+- The other kernels now take 9.2% of the profile: attention 20.03 ms and RMSNorm 9.64 ms in 9 words.
+- The prompt took 2.80 s, against 3.16 s. The prompt runs of 32 rows still use `linear_grouped.wgsl`.
+
+Not measured: the audio parts. A pass of speech also runs the depth decoder and the codec, so the 29.7 ms that are left are not all free. Next step: plan step 5, speech in.

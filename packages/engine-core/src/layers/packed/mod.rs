@@ -13,11 +13,15 @@ use crate::error::EngineError;
 mod conv3x3;
 // linear.rs holds the workgroup grid of the packed linear layer, which differs from the float one.
 mod linear;
+// matvec.rs holds the grid of the packed matrix-vector kernel, for one input row.
+mod matvec;
 
 // The workgroup grid of the packed 3x3 convolution.
 use conv3x3::conv3x3_workgroups;
 // The workgroup grid of the packed linear layer.
 use linear::linear_workgroups;
+// The grid of the matrix-vector kernel, and when it applies.
+use matvec::{fits_matvec, matvec_workgroups};
 // The float layer plans, the binding helpers, and the prepared layer from the parent module.
 use super::{Binding, LayerPlan, LayerShape, PreparedLayer, bind_plan, connect, plan_layer};
 // The one-row layer plan.
@@ -30,6 +34,7 @@ use crate::checks::{check_buffer, check_buffer_holds};
 // The WGSL source of each packed kernel, copied into the program when it compiles.
 const LINEAR_SHADER: &str = include_str!("linear.wgsl");
 const LINEAR_GROUPED_SHADER: &str = include_str!("linear_grouped.wgsl");
+const MATVEC_GROUPED_SHADER: &str = include_str!("matvec_grouped.wgsl");
 const CONV1X1_SHADER: &str = include_str!("conv1x1.wgsl");
 const CONV3X3_SHADER: &str = include_str!("conv3x3.wgsl");
 const VECTOR_SHADER: &str = include_str!("vector.wgsl");
@@ -77,6 +82,8 @@ fn plan_packed(shape: &LayerShape, bits: WeightBits, groups: u32) -> Result<Pack
     let (label, shader, workgroups, group_fields) = match shape {
         // Matrix multiply plus bias, one scale per row. Its own grid, because each invocation takes 8 rows, not 4.
         LayerShape::Linear(linear) if groups == 1 => ("linear_packed", LINEAR_SHADER, linear_workgroups(linear), Vec::new()),
+        // One input row of 4-bit weights with one scale per 32 values, the step of a word: 64 invocations per output column.
+        LayerShape::Linear(linear) if fits_matvec(linear, bits, groups) => ("matvec_grouped_packed", MATVEC_GROUPED_SHADER, matvec_workgroups(linear), Vec::new()),
         // The same with more scales per row, in its own kernel. Its Shape adds the vec4s of one group.
         LayerShape::Linear(linear) => ("linear_grouped_packed", LINEAR_GROUPED_SHADER, linear_workgroups(linear), vec![group_vectors(linear.in_features, groups)?]),
         // 1x1 convolution. Same grid as the float kernel. One scale per row only.

@@ -841,3 +841,7 @@ late-check-never: finished after 5.0 s, passed true
 Deliberate-bug check: `finish(done.outcome)` right at "done", as before the fix. Output: `late-check-arrives: finished after 0.0 s` without the line "late line". The bug was then removed.
 
 The phone run after the fix: `bun run phone lfm3-omni:answer --timeout 20`, run by the user. Device: iPhone 16 Pro Max, iOS 27.2.1. Events: `runs/20261201091659-lfm3-omni-dev-test-answer-p0m9.jsonl`. `PASSED: same answer, largest score difference 3.91e-5, 205.3 ms per word`, prompt 3.09 s, longest submit 52.0 ms, all 18 events (0 to 17) in the file. "Done" arrived last in this run, so the phone run did not need the wait. The first try of this run stopped with `Could not create a session: Some devices were found, but could not be used:`, because the phone was locked.
+
+## 2026-12-01: A packed matrix-vector kernel in engine-core
+
+Files added: `packages/engine-core/src/layers/packed/matvec_grouped.wgsl` and `matvec.rs`. Files changed: `packages/engine-core/src/layers/packed/mod.rs`. A linear layer with 1 input row, 4-bit weights and one scale per 32 values runs on the new kernel. On the iPhone, an LFM3 word went from 205.2 ms to 50.3 ms. The full entry is "2026-12-01: A packed matrix-vector kernel for one row" in `models/lfm3-omni/PROGRESS.md`. SD-Turbo does not use the kernel, and its test numbers did not change.
