@@ -33,3 +33,13 @@ pub fn chat_prompt(system: &str, turns: &[Turn]) -> String {
     prompt.push_str("<|im_start|>assistant\n<think></think>");
     prompt
 }
+
+// The system text of speech synthesis in the README of LFM3-Omni-2B, which golden/speech_out uses.
+pub const SPEECH_SYSTEM: &str = "Perform TTS in American English using a female voice.";
+
+// The prompt that speaks `text`: the chat prompt of speech synthesis, then <|audio_start|>, which generate appends in
+// generation_mode="audio" before the first speech frame.
+pub fn speech_prompt(text: &str) -> String {
+    format!("{}<|audio_start|>", chat_prompt(SPEECH_SYSTEM, &[Turn { role: Role::User, content: text }]))
+}
+

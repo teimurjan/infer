@@ -21,7 +21,7 @@ use engine_core::error::EngineError;
 // The parts of this module.
 use added::{Part, split_added};
 use bpe::Bpe;
-pub use chat::{Role, Turn, chat_prompt};
+pub use chat::{Role, SPEECH_SYSTEM, Turn, chat_prompt, speech_prompt};
 
 // The split pattern of the pre-tokenizer: endings like 's (any case), a word with one leading non-letter, up to 3
 // digits, a run of other characters with its line breaks, line breaks with the whitespace before them, whitespace that

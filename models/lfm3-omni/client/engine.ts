@@ -1,6 +1,7 @@
-// Loads the WASM build of the engine and opens the GPU.
+// Loads the WASM build of the engine and opens the GPU, and loads the text tokenizer.
 
-import init, { Engine, type InitOutput } from '../engine/pkg/lfm3_engine.js';
+import { fetchText } from '@infer/browser/fetch';
+import init, { Engine, TextTokenizer, type InitOutput } from '../engine/pkg/lfm3_engine.js';
 import { urls } from './urls.ts';
 
 export type Session = { engine: Engine; wasmMemory: WebAssembly.Memory };
@@ -15,3 +16,10 @@ export async function openSession(): Promise<Session> {
     const engine = await Engine.open();
     return { engine, wasmMemory: wasm.memory };
 }
+
+// The tokenizer, from the three files of python/export_tokenizer.py (about 5.7 MB).
+export async function loadTokenizer(): Promise<TextTokenizer> {
+    const [vocab, merges, added] = await Promise.all([fetchText(urls.weight('tokenizer_vocab.json')), fetchText(urls.weight('tokenizer_merges.txt')), fetchText(urls.weight('tokenizer_added.json')), loadWasm()]);
+    return new TextTokenizer(vocab, merges, added);
+}
+

@@ -6,9 +6,10 @@ import { profileTest } from './profile.ts';
 import { speechTest } from './speech.ts';
 import { randomSpeechTest } from './random-speech.ts';
 import { spokenAnswerTest } from './spoken-answer.ts';
+import { typedSpeechTest } from './typed-speech.ts';
 
 export const suite: TestSuite = {
     model: 'lfm3-omni',
     title: 'LFM3-Omni',
-    tests: [answerTest, profileTest, speechTest, spokenAnswerTest, randomSpeechTest],
+    tests: [answerTest, profileTest, speechTest, spokenAnswerTest, randomSpeechTest, typedSpeechTest],
 };

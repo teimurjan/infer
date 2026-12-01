@@ -1,5 +1,5 @@
 // The engine for the page: one GPU connection, the weight files that JavaScript streams in, and the answer of a prompt.
-// The spoken answer is in web/speak.rs.
+// The spoken answer is in web/speak.rs, and the tokenizer in web/tokenizer.rs.
 // Only the browser build has this module.
 
 // RefCell lets the methods change the state through a shared handle.
@@ -29,6 +29,8 @@ use engine_core::bytes::f32_from_le_bytes;
 
 // speak.rs: the spoken answer, `engine.answerAudio`.
 mod speak;
+// tokenizer.rs: the text tokenizer, `new TextTokenizer(...)`.
+mod tokenizer;
 
 // The memory of earlier tokens holds this many positions: the prompt and the answer.
 const CAPACITY: u32 = 1024;

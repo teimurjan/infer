@@ -1,6 +1,7 @@
 // The tokenizer and the chat template against the official tokenizer of LFM3-Omni-2B (golden/tokenizer/cases.json):
 // the ids of texts that reach every part of the tokenizer, and the text and the ids of chat prompts. The prompt of speech
-// synthesis must also be the prompt of golden/speech_out.
+// synthesis must also be the prompt of golden/speech_out, and speech_prompt must give it with the <|audio_start|> that
+// generate appends.
 // It needs `uv run python/export_tokenizer.py` and `uv run python/dump_tokenizer_golden.py`.
 
 // The shared helpers of the tests.
@@ -8,7 +9,7 @@ mod common;
 
 use common::model_folder;
 use compare::safetensors::read_tensors;
-use lfm3_engine::tokenizer::{Role, Tokenizer, Turn, chat_prompt};
+use lfm3_engine::tokenizer::{Role, Tokenizer, Turn, chat_prompt, speech_prompt};
 use serde_json::Value;
 
 // The tokenizer from the files of export_tokenizer.py.
@@ -79,3 +80,19 @@ fn chat_prompts_match_the_official_template() {
     assert!(wrong.is_empty(), "chats with another prompt: {wrong:#?}");
     assert_eq!(ids(&synthesis["ids"]), golden, "the speech synthesis prompt must be the prompt of golden/speech_out");
 }
+
+#[test]
+fn speech_prompt_matches_the_golden_answer() {
+    let tokenizer = tokenizer();
+    let ids_of = |name: &str| -> Vec<u32> {
+        let path = model_folder().join(format!("golden/speech_out/{name}.safetensors"));
+        read_tensors(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())).remove(0).values.iter().map(|&id| id as u32).collect()
+    };
+    // The prompt, then the first answer id, <|audio_start|>.
+    let mut expected = ids_of("prompt_ids");
+    expected.push(ids_of("answer_ids")[0]);
+    let actual = tokenizer.encode(&speech_prompt("The capital of France is Paris.")).unwrap_or_else(|error| panic!("{error}"));
+    println!("speech prompt: {} ids, the last {}; same as golden/speech_out: {}", actual.len(), actual.last().copied().unwrap_or(0), actual == expected);
+    assert_eq!(actual, expected);
+}
+

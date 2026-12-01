@@ -16,8 +16,9 @@ wgpu = { version = "30", default-features = false, features = ["std", "metal", "
 web-time = "1"
 # Reads the JSON files of the tokenizer.
 serde_json = "1"
-# The split pattern of the tokenizer has a lookahead, (?!\S), which the regex crate does not have.
-fancy-regex = "0.19"
+# The split pattern of the tokenizer has a lookahead, (?!\S), which the regex crate does not have. Without the speed
+# features ("perf") and lookbehinds, which the pattern does not need, the WASM file is smaller.
+fancy-regex = { version = "0.19", default-features = false, features = ["std", "unicode"] }
 
 # These two crates are only built for the browser.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

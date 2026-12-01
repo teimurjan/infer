@@ -1752,3 +1752,46 @@ Both bugs were then removed (`cmp` with the saved copies).
 
 `bun run build:wasm`: the WASM file went from 601834 to 605241 bytes. The page does not call the tokenizer yet. Next step: the tokenizer in the browser, with its three files, and a page test that types a sentence and speaks it.
 
+## 2026-12-01: The tokenizer in the browser
+
+Step: the page loads the tokenizer and writes the prompt of a typed sentence, so it can speak any text.
+
+Files changed:
+
+- `engine/src/tokenizer/chat.rs`: `SPEECH_SYSTEM`, the system text of speech synthesis of the README, and `speech_prompt(text)`, the chat prompt of speech synthesis with the `<|audio_start|>` that generate appends.
+- `engine/src/web/tokenizer.rs` (new) and `engine/src/web.rs`: `new TextTokenizer(vocab, merges, added)`, `tokenizer.encode(text)` and `tokenizer.speechPrompt(text)`.
+- `engine/Cargo.toml`: `fancy-regex` without its default features `perf` and `variable-lookbehinds`, which the pattern does not need.
+- `engine/tests/tokenizer.rs`: `speech_prompt_matches_the_golden_answer`.
+- `client/engine.ts`: `loadTokenizer()` fetches the three tokenizer files.
+- `client/tests/speak.ts` (new): `speakAtRandom`, the speaking, player and lines that `random-speech` and the new test share.
+- `client/tests/typed-speech.ts` (new) and `client/tests/index.ts`: the test `typed-speech`. It checks the prompt of the golden sentence against `golden/speech_out_q8_q4`, then speaks "Hello! This voice runs on the phone, in Safari." in random orders. It passes if the prompt is the same and the answer has the form of `random-speech`.
+- `client/tests/random-speech.ts`: uses `speakAtRandom`.
+
+`cargo test --release --test tokenizer -- --nocapture --test-threads=1`, in `engine/`. Device: Mac native.
+
+```
+speech prompt: 35 ids, the last 125012; same as golden/speech_out: true
+test result: ok. 3 passed; 0 failed
+```
+
+The size of the WASM file: 605241 bytes before the step; 1823642 bytes with the tokenizer and the default features of `fancy-regex`; 1586874 bytes without `perf` and `variable-lookbehinds`. The tokenizer tests still pass, and the files load in 114 ms on the Mac. Most of the growth is the Unicode tables of the regex crates, which the pattern needs for `\p{L}`, `\p{N}`, `\s` and `(?i)`.
+
+`bun run typecheck` and the site build: no errors. Clippy on the WASM build shows no warning in the new files.
+
+Device: Mac Chrome 158, on `bun run serve`, with the run buttons of the page. Events: `runs/manual-1796143793243-fpwss1.jsonl`.
+
+```
+typed-speech: tokenizer: loaded in 240 ms; WASM memory 35651584 bytes
+typed-speech: golden sentence: 35 ids; same as PyTorch: true
+typed-speech: new sentence "Hello! This voice runs on the phone, in Safari.": 41 ids
+typed-speech: frames: 53, ended: true; waveform: 101760 samples, 4.24 s, finite: true
+typed-speech: prompt: 1055.7 ms; frames: 4426.4 ms, 82.0 ms per frame (real time: 80 ms); codec: 214.1 ms; longest submit 100.2 ms
+typed-speech: GPU: peak 1427963332 bytes, live 1154485648 bytes
+typed-speech: PASSED: same prompt as PyTorch, 53 frames, ended; tap play to listen
+random-speech: frames: 32, ended: true; waveform: 61440 samples, 2.56 s, finite: true
+random-speech: prompt: 1669.1 ms; frames: 8077.9 ms, 244.8 ms per frame (real time: 80 ms); codec: 115.5 ms; longest submit 97.8 ms
+random-speech: PASSED: 32 frames, ended, 245 ms per frame; tap play to listen
+```
+
+The WASM memory after the tokenizer is 35.7 MB, and it does not shrink after `tokenizer.free()`. The GPU peak, 1428.0 MB, is 15.9 MB above the run of the shorter golden sentence. The `random-speech` frames took 244.8 ms here, against 78.1 ms in Mac Chrome earlier the same day, with the same code path, at a high load of the Mac (load average 17 to 25 during this session). Not listened to yet. Not run on the iPhone.
+
