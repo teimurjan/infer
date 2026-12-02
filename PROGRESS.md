@@ -892,3 +892,17 @@ Device: Mac Chrome 158, on `bun run serve`. Checked by screenshots and the page 
 
 The window did not shrink to 390 px, so the phone layout was not checked in Chrome. Not run on the iPhone.
 
+## 2026-12-02: `serve:lan` checks the certificate first
+
+Files changed: `packages/harness/src/cert.ts` moved to `packages/server/src/ensure-cert.ts`, and `packages/server/src/main.ts` calls it before the LAN server starts. `packages/harness/src/main.ts` imports it from the server package. Before, `bun run serve:lan` stopped with "make a new certificate with: bun run cert" when the Wi-Fi address had changed; `bun run phone` already made a new one.
+
+`bun run serve:lan`, in the repository folder, after the Mac moved to another network:
+
+```
+certificate: the certificate names 192.168.31.188, 127.0.0.1, but the Mac has 10.120.1.81, 192.168.64.1, 100.124.252.28, 169.254.60.219. Making a new one.
+certificate: made for 10.120.1.81
+serving /Users/teimurgasanov/Projects/infer at https://10.120.1.81:8443/
+```
+
+`curl -sk https://10.120.1.81:8443/lfm3-omni/`: HTTP 200. `bun run typecheck`: no errors.
+

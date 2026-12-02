@@ -1,9 +1,9 @@
-// The first check of a phone run: the HTTPS certificate must name the Wi-Fi address that the Mac has now.
-// The address changes with the network, so a stale certificate is common. It is checked before the phone and Safari,
-// and made again when it does not fit.
+// The first check of a phone run and of `bun run serve:lan`: the HTTPS certificate must name the Wi-Fi address that
+// the Mac has now. The address changes with the network, so a stale certificate is common. It is checked before the
+// server starts, and made again when it does not fit.
 
-import { makeCert } from '@infer/server/make-cert';
-import { loadTls } from '@infer/server/tls';
+import { makeCert } from './make-cert.ts';
+import { loadTls } from './tls.ts';
 
 // Nothing when the certificate fits, after making a new one if needed. An error when it cannot be made.
 export async function ensureCert(): Promise<Error | undefined> {

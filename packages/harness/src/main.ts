@@ -2,7 +2,7 @@
 // `bun run phone sd-turbo:golden-image`. The exit code is 0 if the page passed, and 1 if not.
 
 import { parseArgs } from './args.ts';
-import { ensureCert } from './cert.ts';
+import { ensureCert } from '@infer/server/ensure-cert';
 import { runPage } from './run.ts';
 
 const args = parseArgs(process.argv.slice(2));
