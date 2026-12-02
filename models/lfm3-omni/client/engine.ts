@@ -4,6 +4,10 @@ import { fetchText } from '@infer/browser/fetch';
 import init, { Engine, TextTokenizer, type InitOutput } from '../engine/pkg/lfm3_engine.js';
 import { urls } from './urls.ts';
 
+// The engine types that the site pages use.
+export type { Engine, SpokenAnswer } from '../engine/pkg/lfm3_engine.js';
+export type { TextTokenizer };
+
 export type Session = { engine: Engine; wasmMemory: WebAssembly.Memory };
 
 // The WASM module loads once per page. The URL is given, because the bundler moves lfm3_engine.js.

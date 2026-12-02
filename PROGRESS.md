@@ -862,3 +862,33 @@ Files changed: `packages/browser/src/weight-cache.ts`. `openCache(name, onError)
 
 Files added: `packages/engine-core/src/byte_level.rs`. Files changed: `packages/engine-core/src/lib.rs` and `models/sd-turbo/engine/src/tokenizer/bpe.rs`. `byte_symbols()`, the byte alphabet of byte-level byte pair encoding, moved from the SD-Turbo tokenizer to engine-core, because the LFM3 tokenizer uses it too. Its test moved with it, and also checks the newline (266, "Ċ"). `cargo test --release --lib` in `models/sd-turbo/engine`: `19 passed`; in `packages/engine-core`: `28 passed`. Clippy of SD-Turbo shows no warning in the tokenizer. The full entry is "2026-12-01: The tokenizer and the chat template" in `models/lfm3-omni/PROGRESS.md`.
 
+## 2026-12-02: The LFM3-Omni entry on the site
+
+Step: LFM3-Omni gets a dictionary entry on the home page and an entry page, like SD-Turbo. The page speaks the text you type and plays the sound while it is made.
+
+Files added:
+
+- `models/lfm3-omni/client/entry.ts`: the entry, "n. text → speech", with 4 parts (tokenizer, language model 4-bit, token table 4-bit, speech out 8-bit). The measured times are from the iPhone harness run `runs/20261201162538-lfm3-omni-dev-test-random-speech-yxyw.jsonl`: prompt 1.12 s, speech frames for 2.56 s of sound 2.38 s, codec 0.13 s. The phone runs that the user opened by hand saved no event file, so they are not a source.
+- `models/lfm3-omni/client/speak.ts`: `speak(engine, prompt, onChunk)`, one spoken answer with random orders and the codec in chunks of 4 frames. The tests and the page share it.
+- `apps/site/pages/lfm3-omni/index.html` and `apps/site/src/lfm3-omni/demo/`: `main.ts`, `speak-panel.ts` (the text, 4 example sentences, the speak button), `run-panel.ts` (4 lines: tokenizer, weights, prompt, speech, the load band and the GPU meter), `sound-panel.ts` (fig. 1: the waveform on a wide plate, drawn as the chunks arrive, then "play again" and "save sound") and `explain.ts` (usage: sound in chunks, one tab, short GPU jobs). The weights stay on the GPU after the first answer. A text from the home page fills the box and waits for a tap, because Safari plays sound only after one.
+- `packages/browser/src/weight-download.ts`: moved from `models/sd-turbo/client/download.ts`, with the weight address as an argument.
+
+Files changed:
+
+- `packages/browser/src/entry.ts`: an entry now names its OPFS folder (`cache`), its weight address (`weightUrl`) and whether it has a benchmark page. `packages/browser/src/fetch.ts`: `fetchSize(url)`.
+- `apps/site/src/shell/model-panel.ts`: moved from `src/sd-turbo/demo/`, with the folder and address of its entry, so both entry pages use it. `apps/site/src/home/main.ts`: the sizes and the stored band of each entry come from its own folder and address; before, every entry used the SD-Turbo ones. `apps/site/src/shell/page.ts` and the home page link "bench" only for an entry that has one.
+- `apps/site/src/shell/entries.ts`: `[lfm3Omni, sdTurbo]`, in alphabetical order. `apps/site/src/shell/site.css`: `.site-plate-wide`, a plate of 1024 x 200 for a waveform.
+- `models/sd-turbo/client/`: `entry.ts` names its folder and address, `cache.ts` exports its folder name, and `weights.ts` lost `weightSize`, which nothing used after the move.
+- `apps/site/PRODUCT.md`: LFM3-Omni is listed as available.
+
+`bun run typecheck` and the site build: no errors (`built 6 pages`).
+
+Device: Mac Chrome 158, on `bun run serve`. Checked by screenshots and the page text:
+
+- Home page: two entries with their thumb tabs L and S. The LFM3 contents map: tokenizer 5.7 MB, language model 826 MB, token table 147 MB, speech out 181 MB, "stored on this device · runs at once", "on iPhone 16 Pro Max: 1.12 + 2.38 + 0.13 s" with its source mark.
+- LFM3 page, first answer "The capital of France is Paris.": tokenizer 35 token ids; weights 3.06 s; prompt 1.05 s; speech 2.71 s, "2.72 s of sound, 72 ms per frame of 80, first sound after 1.51 s"; GPU 1.34 GB now, 1.41 GB peak. The waveform was drawn, and the caption read "2.72 s of sound, made in 3.79 s on this device".
+- Second answer "Hello! This voice runs on the phone, in Safari.": "4.16 s of sound, made in 4.36 s", without a second load of the weights. The running head showed "entry" and "tests" only.
+- SD-Turbo page: the contents map from its own folder (text encoder 342 MB not stored in this browser, UNet 866 MB and TAESD 10 MB stored), the rest as before.
+
+The window did not shrink to 390 px, so the phone layout was not checked in Chrome. Not run on the iPhone.
+

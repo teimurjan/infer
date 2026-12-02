@@ -5,7 +5,7 @@ import { clearCache as clearFolder, openCache as openFolder } from '@infer/brows
 export { isCached } from '@infer/browser/weight-cache';
 
 // The folder name. The first SD-Turbo pages used "weights", so the files of earlier visits stay valid.
-const CACHE_FOLDER = 'weights';
+export const CACHE_FOLDER = 'weights';
 
 // The cache folder of SD-Turbo, or null if this browser cannot write OPFS files from a page.
 export const openCache = (): Promise<FileSystemDirectoryHandle | null> => openFolder(CACHE_FOLDER);

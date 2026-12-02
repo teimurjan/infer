@@ -2,7 +2,9 @@
 // The stage times are from the golden-image run on the iPhone (models/sd-turbo/PROGRESS.md, 2026-11-20).
 
 import type { Entry } from '@infer/browser/entry';
+import { CACHE_FOLDER } from './cache.ts';
 import { DECODER_FILE, DEFAULT_UNET_FILE, TEXT_FILE } from './pipeline.ts';
+import { urls } from './urls.ts';
 
 export const entry: Entry = {
     id: 'sd-turbo',
@@ -28,4 +30,7 @@ export const entry: Entry = {
         source: 'golden-image test through the harness, runs/20261120083709-sd-turbo-dev-test-golden-image-29ry.jsonl',
     },
     input: { label: 'Prompt', example: 'a lighthouse on a cliff at sunset, oil painting' },
+    benchmark: true,
+    cache: CACHE_FOLDER,
+    weightUrl: urls.weight,
 };

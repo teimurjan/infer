@@ -1889,3 +1889,7 @@ In Mac Chrome, a chunk of 4 frames (320 ms of sound) was ready about every 228 m
 
 On the iPhone a frame took 74.3 ms, against 80 ms of real time, so 4 frames leave 23 ms for the codec chunk. Not run on the iPhone yet. Next: `bun run phone lfm3-omni:streamed-speech` for the numbers, then the page by hand to listen.
 
+## 2026-12-02: The entry page
+
+The site has an entry for LFM3-Omni and an entry page that speaks typed text with streamed playback. The full entry is "2026-12-02: The LFM3-Omni entry on the site" in the root `PROGRESS.md`. In Mac Chrome the page spoke "The capital of France is Paris." (2.72 s of sound, first sound after 1.51 s, 72 ms per frame) and a second sentence without a second load. Not run on the iPhone.
+

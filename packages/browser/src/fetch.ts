@@ -13,5 +13,11 @@ export const fetchBytes = async (url: string): Promise<ArrayBuffer> => (await fe
 // The whole body as text.
 export const fetchText = async (url: string): Promise<string> => (await fetchOk(url)).text();
 
+// The size of the file at `url` from its headers, without its body, or null if the server does not say.
+export async function fetchSize(url: string): Promise<number | null> {
+    const response = await fetchOk(url, { method: 'HEAD' });
+    return Number(response.headers.get('Content-Length')) || null;
+}
+
 // The whole body as float32 values. The test files are raw little-endian float32.
 export const fetchFloats = async (url: string): Promise<Float32Array> => new Float32Array(await fetchBytes(url));

@@ -42,6 +42,8 @@
 /* Paper with a hair frame until the image lands; then the image covers it edge to edge. */
 .site-plate { position: relative; aspect-ratio: 1; width: 100%; max-width: 640px; border: 1px solid var(--ink); background: var(--paper); }
 .site-plate canvas { display: block; width: 100%; height: 100%; }
+/* The plate of a sound: a wide strip for its waveform, drawn in the ink of the page. */
+.site-plate-wide { aspect-ratio: 1024 / 200; color: var(--ink); }
 .site-plate-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--s-5); color: var(--ink-3); font: italic 400 var(--size-small) / 1.45 var(--face-text); text-align: center; }
 .site-caption { font: 400 var(--size-small) / 1.4 var(--face-text); }
 .site-caption b { font: 800 var(--size-small) / 1 var(--face-head); }

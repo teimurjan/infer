@@ -8,7 +8,8 @@ import { streamPlayer } from '../playback.ts';
 import { SPEECH_OUT_FILE } from '../weights.ts';
 import { loadModel } from './load.ts';
 import { session } from './session.ts';
-import { CHUNK, FIRST_CHUNK, speakAtRandom } from './speak.ts';
+import { CHUNK, FIRST_CHUNK } from '../speak.ts';
+import { speakAtRandom } from './speak.ts';
 
 // A sentence of no golden set, long enough for several chunks.
 const SENTENCE = 'Hello! This voice runs on the phone, in Safari, and it starts to speak before the whole answer is ready.';

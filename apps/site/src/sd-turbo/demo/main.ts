@@ -10,11 +10,11 @@ import { citeList, citeMark, type Source } from '@infer/ui/components/cite';
 import { h } from '@infer/ui/dom';
 import { limitsSource } from '../../shell/notes.ts';
 import { mountPage } from '../../shell/page.ts';
+import { modelPanel } from '../../shell/model-panel.ts';
 import { checkSupport } from '../../shell/support.ts';
 import { createPanel, type Request } from './create-panel.ts';
 import { explain } from './explain.ts';
 import { imagePanel } from './image-panel.ts';
-import { modelPanel } from './model-panel.ts';
 import { runPanel } from './run-panel.ts';
 
 // The sources of the numbers on this page.
@@ -36,7 +36,7 @@ const { main } = mountPage({ title: entry.id, guide: entry.id, entry: entry.id }
 
 // The page shows its parts at once. The GPU check only decides whether "run" can work.
 const folder = await openCache();
-const model = modelPanel(entry, folder);
+const model = modelPanel(entry, folder, 'image');
 const create = createPanel();
 const run = runPanel(entry);
 const image = imagePanel();

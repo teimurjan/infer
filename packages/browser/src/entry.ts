@@ -21,4 +21,9 @@ export type Entry = {
     measured: { device: string; browser: string; date: string; seconds: readonly { part: string; seconds: number }[]; source: string };
     // The input a visitor types, with an example.
     input: { label: string; example: string };
+    // True if it has a benchmark page, /<id>/benchmark/.
+    benchmark: boolean;
+    // The OPFS folder of its weights, and the address of one weight file without its extension.
+    cache: string;
+    weightUrl: (name: string) => string;
 };

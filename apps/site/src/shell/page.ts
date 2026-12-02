@@ -24,8 +24,9 @@ export type Page = { main: HTMLElement; head: RunningHead };
 // Put the frame on the page, with `children` in the main column.
 export function mountPage({ title, guide, entry }: PageOptions, ...children: Node[]): Page {
     document.title = title ? `infer / ${title}` : 'infer';
-    // An entry page links to its tests and benchmark from the running head.
-    const pageLinks: HeadLink[] = entry ? [{ label: 'entry', href: links.entry(entry) }, { label: 'tests', href: links.tests(entry) }, { label: 'bench', href: links.benchmark(entry) }] : [];
+    // An entry page links to its tests, and to its benchmark if it has one, from the running head.
+    const hasBenchmark = entries.find(item => item.id === entry)?.benchmark ?? false;
+    const pageLinks: HeadLink[] = entry ? [{ label: 'entry', href: links.entry(entry) }, { label: 'tests', href: links.tests(entry) }, ...(hasBenchmark ? [{ label: 'bench', href: links.benchmark(entry) }] : [])] : [];
     const head = runningHead(links.home, guide, pageLinks);
     const main = h('main', { class: 'ui-page' }, ...children);
     const thumbs = thumbIndex(entries.map(item => ({ letter: item.letter, label: item.id, href: links.entry(item.id) })), entry ? links.entry(entry) : null);

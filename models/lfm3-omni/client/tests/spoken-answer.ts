@@ -9,7 +9,7 @@ import { LAYERS_FILE, SPEECH_OUT_FILE, TABLE_FILE } from '../weights.ts';
 import { CODEBOOKS } from '../orders.ts';
 import { FRAMES_PER_SECOND, OUTPUT_RATE, audioPlayer } from './listen.ts';
 import { MB, loadModel } from './load.ts';
-import { CHUNK, FIRST_CHUNK } from './speak.ts';
+import { CHUNK, FIRST_CHUNK } from '../speak.ts';
 import { session } from './session.ts';
 
 // The largest waveform difference that passes, the same as engine/tests/speech_out.rs.

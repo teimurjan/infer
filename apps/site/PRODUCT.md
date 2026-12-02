@@ -25,7 +25,7 @@ No ML framework inside the engines. Each engine is Rust compiled to WASM. Every 
 
 ## Capabilities and Constraints
 
-- Available inferences: only models that run on the phone are listed. Today that is SD-Turbo (text to 512 x 512 image, one step). Planned models are never announced before they ship.
+- Available inferences: only models that run on the phone are listed. Today these are LFM3-Omni (text to speech, streamed while it is made) and SD-Turbo (text to 512 x 512 image, one step). Planned models are never announced before they ship.
 - iPhone 16 Pro Max limits: about 1920 MB per tab for JS, WASM and GPU together. One GPU buffer can be at most about 1073 MB. Every GPU submit must stay under 0.25 s.
 - Pages are vanilla TypeScript and CSS with no UI framework, to keep the JS heap small inside the tab budget.
 - Must work in Safari on iPhone at 390 px width.

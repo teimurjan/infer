@@ -1,8 +1,8 @@
 // The home page: the headword "infer", what it means here, every inference that runs today, and the usage notes.
 
 import type { Entry } from '@infer/browser/entry';
-import { isCached, openCache } from '@infer/sd-turbo/client/cache';
-import { weightSize } from '@infer/sd-turbo/client/weights';
+import { fetchSize } from '@infer/browser/fetch';
+import { isCached, openCache } from '@infer/browser/weight-cache';
 import { button } from '@infer/ui/components/button';
 import { citeList, citeMark, type Source } from '@infer/ui/components/cite';
 import { h } from '@infer/ui/dom';
@@ -23,7 +23,7 @@ function contents(entry: Entry): { element: HTMLElement; total: Promise<number> 
         ...entry.parts.flatMap((part, index) => [h('span', {}, String(index + 1)), h('span', { role: 'listitem' }, part.name), sizes[index]!]));
     // The size of each weight file, from a HEAD request. A part without a file has no size.
     const total = Promise.all(entry.parts.map(async (part, index) => {
-        const bytes = part.file ? await weightSize(part.file).catch(() => null) : null;
+        const bytes = part.file ? await fetchSize(`${entry.weightUrl(part.file)}.bin`).catch(() => null) : null;
         sizes[index]!.textContent = part.file ? (bytes ? formatBytes(bytes) : '?') : (part.note ?? '');
         return bytes ?? 0;
     })).then(all => all.reduce((sum, bytes) => sum + bytes, 0));
@@ -46,7 +46,7 @@ function entryBlock(entry: Entry, sourceNumber: number): HTMLElement {
         event.preventDefault();
         location.href = `${links.entry(entry.id)}#prompt=${encodeURIComponent(prompt.value.trim())}`;
     });
-    void Promise.all([map.total, openCache().then(folder => Promise.all(entry.parts.filter(part => part.file).map(part => isCached(folder, part.file!))))])
+    void Promise.all([map.total, openCache(entry.cache).then(folder => Promise.all(entry.parts.filter(part => part.file).map(part => isCached(folder, part.file!))))])
         .then(([total, stored]) => {
             band.replaceChildren(stored.every(Boolean) ? h('strong', {}, 'stored on this device') : h('strong', {}, 'not stored yet'), stored.every(Boolean) ? ' · runs at once' : ` · ${formatBytes(total)}, downloaded once`);
         })
@@ -56,7 +56,7 @@ function entryBlock(entry: Entry, sourceNumber: number): HTMLElement {
         h('p', { class: 'ui-pron' }, h('span', { class: 'ui-pos' }, entry.pos)),
         h('p', {}, entry.definition),
         map.element, form, band, measured,
-        h('p', { class: 'ui-small' }, h('a', { class: 'ui-see', href: links.tests(entry.id) }, '→ tests'), '  ', h('a', { class: 'ui-see', href: links.benchmark(entry.id) }, '→ benchmark')));
+        h('p', { class: 'ui-small' }, h('a', { class: 'ui-see', href: links.tests(entry.id) }, '→ tests'), ...(entry.benchmark ? ['  ', h('a', { class: 'ui-see', href: links.benchmark(entry.id) }, '→ benchmark')] : [])));
 }
 
 // The usage notes, each with its source mark when its numbers are measured.
