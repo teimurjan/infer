@@ -906,3 +906,26 @@ serving /Users/teimurgasanov/Projects/infer at https://10.120.1.81:8443/
 
 `curl -sk https://10.120.1.81:8443/lfm3-omni/`: HTTP 200. `bun run typecheck`: no errors.
 
+## 2026-12-02: LFM3-Omni on the live site
+
+Step: the production site, https://infer.teimurjan.dev, gets the LFM3-Omni entry page. Vercel holds at most 100 MB per deployment, so the LFM3 weights and tokenizer files go to Hugging Face, as the SD-Turbo weights did.
+
+Files changed:
+
+- `models/lfm3-omni/python/upload_weights.py` (new): uploads the 9 files of the entry page in one commit to a public Hugging Face model repository, with `LICENSE` from the checkpoint and a `README.md` that lists the changed files. The LFM Open License v1.0 allows the copies under these two conditions (section 4 (a) and (b)).
+- `models/lfm3-omni/client/urls.ts`: `LFM3_WEIGHTS_URL`, the address of the weight and tokenizer files in the deployed build, as `SD_TURBO_WEIGHTS_URL` for SD-Turbo.
+- `apps/site/build.ts`: both address variables, and one log line per variable.
+- `apps/site/deploy.ts`: builds both engines, copies both WASM files, and pins both Hugging Face commits.
+
+`uv run python/upload_weights.py teimurjan/infer-lfm3-omni --dry-run`, in `models/lfm3-omni/`: `LICENSE and README.md, then 1160.3 MB in 9 files`. The user approved the public repository, then:
+
+```
+uploaded. base URL: https://huggingface.co/teimurjan/infer-lfm3-omni/resolve/7c90289f79b5c32f40707f4f4ef3325b59bef3c5
+```
+
+`curl -sIL` with an `Origin` header on each file of that commit: HTTP 200, the local sizes (for example `layers_q4.bin` 826319872 bytes, `tokenizer_merges.txt` 3478679 bytes) and an `Access-Control-Allow-Origin` header.
+
+`bun run deploy`: `Deployment infer-8b8jp27tf-teimurjan.vercel.app ready. Production URL: https://infer.teimurjan.dev`.
+
+`curl` on the live site: `/`, `/lfm3-omni/`, `/sd-turbo/` and `/lfm3-omni/dev/` HTTP 200; `/models/lfm3-omni/engine/pkg/lfm3_engine_bg.wasm` HTTP 200, 1596928 bytes, the size of the local build; the script of `/lfm3-omni/` holds `infer-lfm3-omni/resolve/7c90289f79b5c32f40707f4f4ef3325b59bef3c5`. Not opened on the iPhone yet.
+

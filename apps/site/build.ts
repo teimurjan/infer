@@ -11,11 +11,11 @@ const FONT_PACKAGES = join(UI, 'node_modules', '@fontsource-variable');
 
 // Every page of the site.
 const pages = [...new Bun.Glob('pages/**/*.html').scanSync('.')];
-// The deployed site reads the SD-Turbo weights from Hugging Face, for example
-// SD_TURBO_WEIGHTS_URL=https://huggingface.co/<user>/<repo>/resolve/<commit> bun run build.
-const weightsUrl = process.env.SD_TURBO_WEIGHTS_URL;
-// define writes the value into the bundle in place of the name. Without the variable, the pages read the weights from the dev server.
-const define: Record<string, string> = weightsUrl ? { SD_TURBO_WEIGHTS_URL: JSON.stringify(weightsUrl.replace(/\/$/, '')) } : {};
+// The deployed site reads the weights of each model from Hugging Face, for example
+// SD_TURBO_WEIGHTS_URL=https://huggingface.co/<user>/<repo>/resolve/<commit> bun run build. LFM3_WEIGHTS_URL is the same for LFM3-Omni.
+const WEIGHT_VARIABLES = ['SD_TURBO_WEIGHTS_URL', 'LFM3_WEIGHTS_URL'];
+// define writes each value into the bundle in place of its name. Without a variable, the pages read those weights from the dev server.
+const define: Record<string, string> = Object.fromEntries(WEIGHT_VARIABLES.filter(name => process.env[name]).map(name => [name, JSON.stringify(process.env[name]!.replace(/\/$/, ''))]));
 // An old build can hold files of a deleted page, so it goes first.
 await rm('dist', { recursive: true, force: true });
 // The font files stay outside the bundle: the copy below puts them in dist/fonts/, so the stylesheet stays small.
@@ -40,5 +40,5 @@ for (const name of names) {
     await copyFile(join(FONT_PACKAGES, found), join('dist/fonts', name));
 }
 // Print where the pages will read the weights, so a deploy build shows the URL it holds.
-console.log(`weights: ${weightsUrl ?? 'from the dev server'}`);
+for (const name of WEIGHT_VARIABLES) console.log(`${name}: ${process.env[name] ?? 'not set, the weights come from the dev server'}`);
 console.log(`built ${pages.length} pages, ${result.outputs.length} files, ${names.length} fonts`);
