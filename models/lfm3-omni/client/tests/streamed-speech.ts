@@ -1,6 +1,7 @@
-// The streamed speech test: a typed sentence is spoken in random orders, and the page plays each chunk of sound as the
-// engine makes it, while the next frames are made. It measures when the first sound can start and the silences between
-// chunks, by the clock of the page. A tap on run makes the sound play; a harness run has no tap, so it only measures.
+// The streamed speech test: a typed sentence is spoken in random orders, and the page plays the chunks of sound while the
+// engine makes the next ones. It measures when the first sound starts and the pauses of the player, which waits for a
+// lead when the sound runs out (client/playback.ts), by the clock of the page. A tap on run makes the sound play; a
+// harness run has no tap, so it only measures.
 
 import type { TestCase } from '@infer/browser/test-suite';
 import { loadTokenizer } from '../engine.ts';
@@ -17,7 +18,7 @@ const SENTENCE = 'Hello! This voice runs on the phone, in Safari, and it starts 
 export const streamedSpeechTest: TestCase = {
     id: 'streamed-speech',
     title: 'Streamed speech',
-    description: `Speaks "${SENTENCE}" and plays each chunk of sound as it is made (the first ${FIRST_CHUNK} frames, then every ${CHUNK}), and counts the silences between chunks.`,
+    description: `Speaks "${SENTENCE}" and plays the chunks of sound while the next are made (the first ${FIRST_CHUNK} frames, then every ${CHUNK}), and counts the pauses of the player.`,
     async run(context) {
         // Before any await: Safari lets the audio play only from inside the tap.
         const player = streamPlayer();
@@ -31,15 +32,16 @@ export const streamedSpeechTest: TestCase = {
             await loadModel(engine, say, [SPEECH_OUT_FILE]);
             player.begin();
             const spoken = await speakAtRandom(engine, prompt, context, samples => player.push(samples));
+            player.finish();
             const report = player.report();
             const soundSeconds = spoken.frames / 12.5;
-            say(`first sound ready ${report.firstChunkMs.toFixed(0)} ms after the call; ${report.chunks} chunks; silences: ${report.gaps}, ${report.gapMs.toFixed(0)} ms in all; audio: ${report.audio}`);
+            say(`first sound ${report.firstChunkMs.toFixed(0)} ms after the call; ${report.chunks} chunks; pauses: ${report.gaps}, ${report.gapMs.toFixed(0)} ms in all; audio: ${report.audio}`);
             metric('first sound', report.firstChunkMs, 'ms');
-            metric('silence', report.gapMs, 'ms');
+            metric('pauses', report.gapMs, 'ms');
             // Streamed: the first chunk came before the last one, so the sound could start before the answer was done.
             const streamed = report.chunks > 1;
             const passed = spoken.wellFormed && streamed;
-            return { passed, summary: `first sound after ${report.firstChunkMs.toFixed(0)} ms, ${soundSeconds.toFixed(2)} s of speech, ${report.gaps} silences (${report.gapMs.toFixed(0)} ms)` };
+            return { passed, summary: `first sound after ${report.firstChunkMs.toFixed(0)} ms, ${soundSeconds.toFixed(2)} s of speech, ${report.gaps} pauses (${report.gapMs.toFixed(0)} ms)` };
         } finally {
             engine.freeWeights();
         }

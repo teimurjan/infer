@@ -1893,3 +1893,19 @@ On the iPhone a frame took 74.3 ms, against 80 ms of real time, so 4 frames leav
 
 The site has an entry for LFM3-Omni and an entry page that speaks typed text with streamed playback. The full entry is "2026-12-02: The LFM3-Omni entry on the site" in the root `PROGRESS.md`. In Mac Chrome the page spoke "The capital of France is Paris." (2.72 s of sound, first sound after 1.51 s, 72 ms per frame) and a second sentence without a second load. Not run on the iPhone.
 
+## 2026-12-02: The player waits for a lead
+
+The user heard a pause after every chunk on the live page on the iPhone: each chunk arrived after the chunk before it had played. On the iPhone a frame took about 74 ms (real time: 80 ms), and the codec and the read-back of every chunk take most of the rest, so the speech is made at about the speed it plays.
+
+Fix: `client/playback.ts`. When the sound runs out, the player holds the next chunks until it has a lead of 1 s of sound, plays them back to back, and doubles the lead for the next time. One pause then covers many chunks, instead of a short silence after every one. `player.finish()` plays what it still holds when the answer is done; the entry page and `streamed-speech` call it. The test reports `pauses` instead of `silences`.
+
+A check script (scratchpad, not kept) with `bun`, a fake clock and a fake AudioContext, 25 chunks of 0.32 s, the first one after 1000 ms:
+
+```
+chunk every 240 ms: first sound 1000 ms; pauses 0, 0 ms; audio schedule: 0 silences, 0 ms; ends at 9050 ms
+chunk every 340 ms: first sound 1000 ms; pauses 1, 1040 ms; audio schedule: 1 silences, 1040 ms; ends at 10090 ms
+chunk every 400 ms: first sound 1000 ms; pauses 2, 3680 ms; audio schedule: 2 silences, 3680 ms; ends at 12730 ms
+```
+
+At 340 ms per chunk (6% slower than the sound), the old player left a short silence after almost every chunk; the new one pauses once, for 1.04 s. Mac Chrome, entry page, "The weather is lovely today, so let us take a walk by the sea.": 4.32 s of sound, 56 ms per frame, first sound after 798 ms, no wait. `bun run typecheck` and the site build: no errors. Not run on the iPhone yet. The real cure is a frame under 80 ms with room to spare on the iPhone: for example, the language model still computes the 128000 text scores at every frame, which speech does not use.
+

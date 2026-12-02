@@ -93,6 +93,8 @@ if (!support.ok) {
                 soundSamples += samples.length;
                 run.sound(soundSamples / 24_000);
             });
+            // The player may still hold the last chunks, waiting for a lead: the answer is done, so they play now.
+            player.finish();
             const firstSoundMs = player.report().firstChunkMs;
             run.finish(spoken, firstSoundMs);
             sound.finish(spoken.waveform, (performance.now() - started) / 1000);
